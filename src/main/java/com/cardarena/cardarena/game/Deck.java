@@ -43,7 +43,7 @@ public class Deck {
         return cards;
     }
 
-    public void shuffle() {
+    public final void shuffle() {
         Collections.shuffle(drawPile);
     }
 
@@ -68,6 +68,12 @@ public class Deck {
             }
         }
         return hand;
+    }
+
+    /** Trả một lá về chồng rút rồi xáo lại (dùng khi lá đầu ván là Wild +4, hoặc người chơi rời trận). */
+    public void putBack(Card card) {
+        drawPile.add(card);
+        shuffle();
     }
 
     public void discard(Card card) {
