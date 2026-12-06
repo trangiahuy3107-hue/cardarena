@@ -1,10 +1,15 @@
 
 package com.cardarena.cardarena.websocket;
 
+import com.cardarena.cardarena.game.CardColor;
+import com.cardarena.cardarena.game.GameRuleException;
+import com.cardarena.cardarena.game.GameService;
 import com.cardarena.cardarena.model.GameMessage;
 import com.cardarena.cardarena.model.Player;
 import com.cardarena.cardarena.model.Room;
+import com.cardarena.cardarena.model.RoomStatus;
 import com.cardarena.cardarena.service.RoomService;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -15,6 +20,7 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -24,15 +30,18 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
     private final RoomService roomService;
     private final ObjectMapper objectMapper;
     private final WebSocketSessionManager sessionManager;
+    private final GameService gameService;
 
     public GameWebSocketHandler(
             RoomService roomService,
             ObjectMapper objectMapper,
-            WebSocketSessionManager sessionManager) {
+            WebSocketSessionManager sessionManager,
+            GameService gameService) {
 
         this.roomService = roomService;
         this.objectMapper = objectMapper;
         this.sessionManager = sessionManager;
+        this.gameService = gameService;
     }
 
     // =====================================================
@@ -51,10 +60,11 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         GameMessage gameMessage;
 
         try {
-            gameMessage = objectMapper.readValue(
-                    message.getPayload(),
-                    GameMessage.class
-            );
+            // Bỏ qua các trường lạ (cardId, color, calledUno...) mà GameMessage không có
+            gameMessage = objectMapper
+                    .readerFor(GameMessage.class)
+                    .without(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                    .readValue(message.getPayload());
         } catch (Exception e) {
             sendError(session, "Dữ liệu tin nhắn không hợp lệ!");
             return;
@@ -68,6 +78,7 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         }
 
         JsonNode json = objectMapper.valueToTree(gameMessage);
+        JsonNode raw = objectMapper.readTree(message.getPayload());
 
         switch (type) {
 
@@ -89,6 +100,16 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 
             case "START_GAME":
                 handleStartGame(session);
+                break;
+
+            case "PLAY_CARD":
+            case "DRAW_CARD":
+            case "PASS_TURN":
+                handleGameAction(session, type, raw);
+                break;
+
+            case "GET_GAME_STATE":
+                handleGetGameState(session);
                 break;
 
             default:
@@ -181,6 +202,11 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         ));
 
         broadcastRoomState(room);
+
+        // Kết nối lại giữa ván: gửi ngay trạng thái ván bài hiện tại
+        if (gameService.hasGame(room.getRoomCode())) {
+            sendMessage(session, buildGameStateMessage(room, playerId));
+        }
 
         System.out.println(
                 "Player joined: " + player.getUsername()
@@ -290,6 +316,8 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
             return;
         }
 
+        boolean wasPlaying = room.getStatus() == RoomStatus.PLAYING;
+
         roomService.leaveRoom(room.getRoomId(), playerId);
 
         sendMessage(session, Map.of(
@@ -310,6 +338,12 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 
         if (updatedRoom != null) {
             broadcastRoomState(updatedRoom);
+        }
+
+        // Rời giữa ván: loại người chơi khỏi ván UNO và cập nhật cho những người còn lại
+        if (wasPlaying && gameService.hasGame(room.getRoomCode())) {
+            gameService.removePlayer(room.getRoomCode(), playerId);
+            afterGameAction(room);
         }
 
         System.out.println(
@@ -397,6 +431,15 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         try {
             roomService.startGame(room.getRoomId(), playerId);
 
+            // Khởi tạo ván UNO: chia bài cho tất cả người chơi đang hoạt động
+            List<String> playerIds = room.getPlayers()
+                    .stream()
+                    .filter(Player::isActive)
+                    .map(Player::getPlayerId)
+                    .toList();
+
+            gameService.startGame(room.getRoomCode(), playerIds);
+
             broadcast(roomCode, Map.of(
                     "type", "GAME_STARTED",
                     "roomCode", roomCode
@@ -404,8 +447,201 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 
             broadcastRoomState(room);
 
+            // Mỗi người nhận trạng thái ván riêng (chỉ thấy bài của mình)
+            sendGameState(room);
+
         } catch (Exception e) {
             sendError(session, e.getMessage());
+        }
+    }
+
+    // =====================================================
+    // GAME ACTIONS (UNO)
+    // =====================================================
+
+    private void handleGameAction(
+            WebSocketSession session,
+            String type,
+            JsonNode raw) throws Exception {
+
+        String roomCode = getRoomCode(session);
+        String playerId = getPlayerId(session);
+
+        if (roomCode == null || playerId == null) {
+            sendError(session, "Bạn chưa tham gia phòng!");
+            return;
+        }
+
+        Player player = getActiveSessionPlayer(session);
+
+        if (player == null) {
+            sendError(session, "Bạn không còn quyền tham gia phòng!");
+            return;
+        }
+
+        Room room = roomService.findRoomByCode(roomCode);
+
+        if (room == null) {
+            sendError(session, "Không tìm thấy phòng!");
+            return;
+        }
+
+        if (room.getStatus() != RoomStatus.PLAYING
+                || !gameService.hasGame(room.getRoomCode())) {
+            sendError(session, "Trò chơi chưa bắt đầu!");
+            return;
+        }
+
+        String gameKey = room.getRoomCode();
+
+        try {
+            switch (type) {
+
+                case "PLAY_CARD":
+                    if (!raw.hasNonNull("cardId")) {
+                        throw new GameRuleException("Thiếu cardId!");
+                    }
+                    gameService.playCard(
+                            gameKey,
+                            playerId,
+                            raw.path("cardId").asInt(),
+                            parseColor(raw.path("color").asText(null)),
+                            raw.path("calledUno").asBoolean(false)
+                    );
+                    break;
+
+                case "DRAW_CARD":
+                    gameService.drawCard(gameKey, playerId);
+                    break;
+
+                case "PASS_TURN":
+                    gameService.passTurn(gameKey, playerId);
+                    break;
+
+                default:
+                    break;
+            }
+
+        } catch (GameRuleException e) {
+            sendError(session, e.getMessage());
+            return;
+        }
+
+        afterGameAction(room);
+    }
+
+    private void handleGetGameState(WebSocketSession session)
+            throws Exception {
+
+        String roomCode = getRoomCode(session);
+        String playerId = getPlayerId(session);
+
+        if (roomCode == null || playerId == null) {
+            sendError(session, "Bạn chưa tham gia phòng!");
+            return;
+        }
+
+        Player player = getActiveSessionPlayer(session);
+
+        if (player == null) {
+            sendError(session, "Bạn không còn quyền tham gia phòng!");
+            return;
+        }
+
+        Room room = roomService.findRoomByCode(roomCode);
+
+        if (room == null || !gameService.hasGame(room.getRoomCode())) {
+            sendError(session, "Phòng này chưa có ván chơi nào!");
+            return;
+        }
+
+        sendMessage(session, buildGameStateMessage(room, playerId));
+    }
+
+    // Sau mỗi thao tác: gửi trạng thái mới, nếu ván kết thúc thì thông báo người thắng
+    private void afterGameAction(Room room) throws Exception {
+
+        String roomCode = room.getRoomCode();
+
+        sendGameState(room);
+
+        if (!gameService.hasGame(roomCode)
+                || !gameService.isFinished(roomCode)) {
+            return;
+        }
+
+        String anyPlayerId = room.getPlayers().get(0).getPlayerId();
+        String winnerId =
+                gameService.getView(roomCode, anyPlayerId).winnerId();
+
+        String winnerName = room.getPlayers()
+                .stream()
+                .filter(p -> p.getPlayerId().equals(winnerId))
+                .map(Player::getUsername)
+                .findFirst()
+                .orElse("");
+
+        room.setStatus(RoomStatus.FINISHED);
+
+        broadcast(roomCode, Map.of(
+                "type", "GAME_FINISHED",
+                "roomCode", roomCode,
+                "winnerId", winnerId == null ? "" : winnerId,
+                "winnerUsername", winnerName
+        ));
+
+        broadcastRoomState(room);
+
+        gameService.endGame(roomCode);
+    }
+
+    // Gửi cho từng người chơi đang hoạt động trạng thái ván của riêng họ
+    private void sendGameState(Room room) throws Exception {
+
+        String roomCode = room.getRoomCode();
+
+        if (!gameService.hasGame(roomCode)) {
+            return;
+        }
+
+        for (Player p : room.getPlayers()) {
+
+            if (!p.isActive()) {
+                continue;
+            }
+
+            WebSocketSession ws =
+                    sessionManager.getPlayerSession(roomCode, p.getPlayerId());
+
+            if (ws == null || !ws.isOpen()) {
+                continue;
+            }
+
+            sendMessage(ws, buildGameStateMessage(room, p.getPlayerId()));
+        }
+    }
+
+    private Map<String, Object> buildGameStateMessage(
+            Room room,
+            String playerId) {
+
+        return Map.of(
+                "type", "GAME_STATE",
+                "roomCode", room.getRoomCode(),
+                "data", gameService.getView(room.getRoomCode(), playerId)
+        );
+    }
+
+    private CardColor parseColor(String color) {
+
+        if (color == null || color.isBlank()) {
+            return null;
+        }
+
+        try {
+            return CardColor.valueOf(color.trim().toUpperCase());
+        } catch (IllegalArgumentException e) {
+            throw new GameRuleException("Màu không hợp lệ!");
         }
     }
 
