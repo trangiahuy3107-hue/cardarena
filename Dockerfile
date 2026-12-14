@@ -1,23 +1,17 @@
 
-# ==========================================
-# 1. BUILD FRONTEND - React + Vite
-# ==========================================
+# BUILD FRONTEND
 FROM node:22-alpine AS frontend-build
 
 WORKDIR /frontend
 
 COPY frontend/frontend/package*.json ./
-
 RUN npm ci
 
 COPY frontend/frontend/ ./
-
 RUN npm run build
 
 
-# ==========================================
-# 2. BUILD BACKEND - Spring Boot
-# ==========================================
+# BUILD BACKEND
 FROM maven:3.9.9-eclipse-temurin-17 AS backend-build
 
 WORKDIR /app
@@ -25,15 +19,15 @@ WORKDIR /app
 COPY pom.xml .
 COPY src ./src
 
-# Đưa giao diện React vào thư mục static
+# Xóa giao diện cũ và thay bằng giao diện React
+RUN rm -rf src/main/resources/static/*
+
 COPY --from=frontend-build /frontend/dist/ ./src/main/resources/static/
 
 RUN mvn clean package -DskipTests
 
 
-# ==========================================
-# 3. RUN APPLICATION
-# ==========================================
+# RUN APPLICATION
 FROM eclipse-temurin:17-jre
 
 WORKDIR /app
