@@ -53,12 +53,16 @@ const emptyGame: GameState = {
 
 function normalizeColor(color: string): CardColor {
   const value = color.toLowerCase()
+
   if (
     value === 'red' ||
     value === 'blue' ||
     value === 'green' ||
     value === 'yellow'
-  ) return value
+  ) {
+    return value
+  }
+
   return 'wild'
 }
 
@@ -69,11 +73,26 @@ function convertCard(card: BackendCard): Card {
   let value: Card['value']
 
   switch (type) {
-    case 'SKIP': value = 'skip'; break
-    case 'REVERSE': value = 'reverse'; break
-    case 'DRAW_TWO': value = 'draw2'; break
-    case 'WILD': value = 'wild'; break
-    case 'WILD_DRAW_FOUR': value = 'wild4'; break
+    case 'SKIP':
+      value = 'skip'
+      break
+
+    case 'REVERSE':
+      value = 'reverse'
+      break
+
+    case 'DRAW_TWO':
+      value = 'draw2'
+      break
+
+    case 'WILD':
+      value = 'wild'
+      break
+
+    case 'WILD_DRAW_FOUR':
+      value = 'wild4'
+      break
+
     default:
       value = String(card.number ?? 0) as Card['value']
   }
@@ -97,7 +116,9 @@ function makePlayers(
       name: player.username,
       avatar: '🎮',
       cards: Array.from(
-        { length: handCounts[player.playerId] ?? 0 },
+        {
+          length: handCounts[player.playerId] ?? 0,
+        },
         (_, index) => ({
           id: `hidden-${player.playerId}-${index}`,
           color: 'wild' as const,
@@ -130,45 +151,59 @@ function handleServerMessage(message: ServerMessage) {
   }
 
   if (message.type === 'JOINED_ROOM') {
-    useGameStore.setState({ connected: true })
+    useGameStore.setState({
+      connected: true,
+      error: '',
+    })
     return
   }
 
-  if (message.type === 'ROOM_STATE' && state.room) {
-    const players = (message.players || state.room.players) as RoomPlayer[]
+  if (message.type === 'ROOM_STATE') {
+    const currentRoom = useGameStore.getState().room
+
+    if (!currentRoom) return
+
+    const players = (message.players || currentRoom.players) as RoomPlayer[]
 
     useGameStore.setState({
       room: {
-        ...state.room,
-        roomCode: message.roomCode || state.room.roomCode,
-        roomName: message.roomName || state.room.roomName,
-        status: message.status || state.room.status,
+        ...currentRoom,
+        roomCode: message.roomCode || currentRoom.roomCode,
+        roomName: message.roomName || currentRoom.roomName,
+        status: message.status || currentRoom.status,
         playerCount: message.playerCount ?? players.length,
-        maxPlayers: message.maxPlayers ?? state.room.maxPlayers,
+        maxPlayers: message.maxPlayers ?? currentRoom.maxPlayers,
         players,
       },
     })
+
     return
   }
 
   if (message.type === 'GAME_STARTED') {
+    const currentRoom = useGameStore.getState().room
+
     useGameStore.setState({
       game: {
         ...emptyGame,
-        roomCode: state.room?.roomCode || '',
+        roomCode: currentRoom?.roomCode || '',
         message: 'Ván UNO đã bắt đầu!',
       },
     })
+
     return
   }
 
   if (message.type === 'GAME_STATE') {
     const data = message.data
+
     if (!data) return
 
-    const room = useGameStore.getState().room
-    const playerId = useGameStore.getState().playerId
-    if (!room || !playerId) return
+    const currentState = useGameStore.getState()
+    const currentRoom = currentState.room
+    const currentPlayerId = currentState.playerId
+
+    if (!currentRoom || !currentPlayerId) return
 
     const topCard = data.topCard
       ? convertCard(data.topCard)
@@ -178,25 +213,30 @@ function handleServerMessage(message: ServerMessage) {
     const handCounts = data.handCounts || {}
 
     const players = makePlayers(
-      room.players,
+      currentRoom.players,
       handCounts,
-      playerId
+      currentPlayerId
     )
 
     const currentIndex = players.findIndex(
       player => player.id === data.currentPlayerId
     )
 
+    const normalizedCurrentColor = normalizeColor(data.currentColor)
+
+    const currentColor: Exclude<CardColor, 'wild'> =
+      normalizedCurrentColor === 'wild'
+        ? 'red'
+        : normalizedCurrentColor
+
     const game: GameState = {
-      roomCode: room.roomCode,
+      roomCode: currentRoom.roomCode,
       players,
       discard: topCard ? [topCard] : [],
       drawCount: data.drawPileSize ?? 0,
       currentPlayer: currentIndex,
       direction: data.clockwise === false ? -1 : 1,
-      currentColor: normalizeColor(data.currentColor) === 'wild'
-        ? 'red'
-        : normalizeColor(data.currentColor),
+      currentColor,
       message: data.lastEvent || 'Đang diễn ra lượt chơi.',
       finished: data.status === 'FINISHED' || !!data.winnerId,
       currentPlayerId: data.currentPlayerId,
@@ -207,8 +247,11 @@ function handleServerMessage(message: ServerMessage) {
     }
 
     game.players = players.map(player =>
-      player.id === playerId
-        ? { ...player, cards: yourHand }
+      player.id === currentPlayerId
+        ? {
+            ...player,
+            cards: yourHand,
+          }
         : player
     )
 
@@ -217,9 +260,9 @@ function handleServerMessage(message: ServerMessage) {
   }
 
   if (message.type === 'GAME_FINISHED') {
-    useGameStore.setState(state => ({
+    useGameStore.setState(currentState => ({
       game: {
-        ...state.game,
+        ...currentState.game,
         finished: true,
         message: message.message || 'Ván chơi đã kết thúc!',
       },
@@ -227,22 +270,61 @@ function handleServerMessage(message: ServerMessage) {
   }
 }
 
+/**
+ * Kết nối WebSocket với phòng.
+ *
+ * Lưu room và playerId trước khi mở kết nối để không bỏ lỡ
+ * ROOM_STATE hoặc GAME_STATE mà máy chủ gửi ngay sau khi kết nối.
+ */
 async function connectToRoom(room: Room, playerId: string) {
-  if (socket) socket.disconnect()
+  if (socket) {
+    socket.disconnect()
+    socket = null
+  }
 
-  socket = new GameSocket(handleServerMessage)
-  await socket.connect(room.roomCode, playerId)
+  const newSocket = new GameSocket(handleServerMessage)
 
+  // Cập nhật Zustand trước khi WebSocket nhận dữ liệu.
   useGameStore.setState({
     room,
     playerId,
-    connected: true,
+    connected: false,
     error: '',
+    pendingUno: false,
+    pendingColor: null,
     game: {
       ...emptyGame,
       roomCode: room.roomCode,
     },
   })
+
+  socket = newSocket
+
+  try {
+    await newSocket.connect(room.roomCode, playerId)
+
+    // Chỉ cập nhật nếu đây vẫn là socket hiện tại.
+    if (socket === newSocket) {
+      useGameStore.setState({
+        connected: true,
+        error: '',
+      })
+    }
+  } catch (error) {
+    if (socket === newSocket) {
+      socket = null
+    }
+
+    useGameStore.setState({
+      connected: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : 'Không thể kết nối máy chủ.',
+    })
+
+    throw error
+  }
 }
 
 export const useGameStore = create<GameStore>((set, get) => ({
@@ -255,98 +337,184 @@ export const useGameStore = create<GameStore>((set, get) => ({
   pendingUno: false,
   pendingColor: null,
 
+  // TẠO PHÒNG
   createRoom: async (roomName, username) => {
     try {
-      set({ error: '' })
-      const room = await roomService.create(roomName, username)
-      const host = room.players.find(
-        player => player.playerId === room.hostPlayerId
-      ) || room.players[0]
+      set({
+        error: '',
+      })
 
-      if (!host) throw new Error('Không tìm thấy người tạo phòng.')
+      const room = await roomService.create(roomName, username)
+
+      const host =
+        room.players.find(
+          player => player.playerId === room.hostPlayerId
+        ) || room.players[0]
+
+      if (!host) {
+        throw new Error('Không tìm thấy người tạo phòng.')
+      }
+
+      set({ username })
 
       await connectToRoom(room, host.playerId)
-      set({ username })
     } catch (error) {
-      set({ error: error instanceof Error ? error.message : 'Không tạo được phòng.' })
+      set({
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Không tạo được phòng.',
+      })
+
       throw error
     }
   },
 
+  // THAM GIA PHÒNG BẰNG MÃ
   joinRoom: async (roomCode, username) => {
     try {
-      set({ error: '' })
-      const player = await roomService.join(roomCode, username)
-      const room = await roomService.get(roomCode)
-      await connectToRoom(room, player.playerId)
+      set({
+        error: '',
+      })
+
+      const normalizedCode = roomCode.trim().toUpperCase()
+
+      const player = await roomService.join(
+        normalizedCode,
+        username
+      )
+
+      const room = await roomService.get(normalizedCode)
+
       set({ username })
+
+      await connectToRoom(room, player.playerId)
     } catch (error) {
-      set({ error: error instanceof Error ? error.message : 'Không tham gia được phòng.' })
+      set({
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Không tham gia được phòng.',
+      })
+
       throw error
     }
   },
 
+  // THAM GIA NHANH
   quickJoin: async username => {
-    const rooms = await roomService.listWaitingRooms()
-    const room = rooms.find(item =>
-      item.playerCount < item.maxPlayers
-    )
+    try {
+      set({ error: '' })
 
-    if (!room) {
-      throw new Error('Hiện chưa có phòng trống. Hãy tạo phòng mới!')
+      const rooms = await roomService.listWaitingRooms()
+
+      const room = rooms.find(
+        item => item.playerCount < item.maxPlayers
+      )
+
+      if (!room) {
+        throw new Error(
+          'Hiện chưa có phòng trống. Hãy tạo phòng mới!'
+        )
+      }
+
+      await get().joinRoom(room.roomCode, username)
+    } catch (error) {
+      set({
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Không tìm được phòng.',
+      })
+
+      throw error
     }
-
-    await get().joinRoom(room.roomCode, username)
   },
 
-  refreshRooms: () => roomService.listWaitingRooms(),
+  // LẤY DANH SÁCH PHÒNG
+  refreshRooms: async () => {
+    return roomService.listWaitingRooms()
+  },
 
+  // SẴN SÀNG / HỦY SẴN SÀNG
   setReady: ready => {
     socket?.setReady(ready)
   },
 
+  // CHỦ PHÒNG BẮT ĐẦU
   startGame: () => {
     socket?.startGame()
   },
 
+  // ĐÁNH BÀI
   playCard: cardId => {
     const state = get()
-    if (!socket) return
+
+    if (!socket || !state.connected) return
 
     const color = state.pendingColor
+
     socket.playCard(
       Number(cardId),
       color ? color.toUpperCase() : undefined,
       state.pendingUno
     )
 
-    set({ pendingUno: false, pendingColor: null })
-  },
-
-  drawCard: () => socket?.drawCard(),
-
-  passTurn: () => socket?.passTurn(),
-
-  callUno: () => {
-    set({ pendingUno: true })
-  },
-
-  chooseColor: color => {
-    set({ pendingColor: color })
-  },
-
-  leaveRoom: () => {
-    socket?.leave()
-    socket = null
     set({
-      game: emptyGame,
-      room: null,
-      playerId: null,
-      connected: false,
       pendingUno: false,
       pendingColor: null,
     })
   },
 
-  clearError: () => set({ error: '' }),
+  // RÚT BÀI
+  drawCard: () => {
+    if (!socket) return
+    socket.drawCard()
+  },
+
+  // BỎ LƯỢT
+  passTurn: () => {
+    if (!socket) return
+    socket.passTurn()
+  },
+
+  // GỌI UNO
+  callUno: () => {
+    set({
+      pendingUno: true,
+    })
+  },
+
+  // CHỌN MÀU WILD
+  chooseColor: color => {
+    set({
+      pendingColor: color,
+    })
+  },
+
+  // RỜI PHÒNG
+  leaveRoom: () => {
+    if (socket) {
+      socket.leave()
+      socket = null
+    }
+
+    set({
+      game: emptyGame,
+      room: null,
+      playerId: null,
+      username: '',
+      connected: false,
+      error: '',
+      pendingUno: false,
+      pendingColor: null,
+    })
+  },
+
+  // XÓA LỖI
+  clearError: () => {
+    set({
+      error: '',
+    })
+  },
 }))
