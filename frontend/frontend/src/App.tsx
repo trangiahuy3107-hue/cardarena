@@ -1,75 +1,234 @@
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowLeft,
-  Settings,
-  Volume2,
-  Users,
   Copy,
-  RotateCcw,
+  Plus,
+  Search,
+  Users,
+  Zap,
+  Wifi,
+  WifiOff,
+  Check,
+  RefreshCw,
+  LogOut,
   Trophy,
-  Wifi
+  Volume2,
 } from 'lucide-react'
 
 import UnoCard from './components/UnoCard'
 import Opponent from './components/Opponent'
 import { useGameStore } from './store/gameStore'
-import { isPlayable } from './services/mockGameService'
+import { roomService } from './services/roomService'
+import type { CardColor, Room, Player } from './types/game'
 
 const colorNames: Record<string, string> = {
   red: 'Đỏ',
   blue: 'Xanh dương',
   green: 'Xanh lá',
   yellow: 'Vàng',
-  wild: 'Tự do'
+  wild: 'Tự do',
 }
+
+type Page = 'home' | 'lobby' | 'game'
 
 export default function App() {
   const {
     game,
+    room,
+    playerId,
+    username,
+    connected,
+    error,
+    pendingUno,
+    createRoom,
+    joinRoom,
+    quickJoin,
+    refreshRooms,
+    setReady,
+    startGame,
     playCard,
     drawCard,
+    passTurn,
     callUno,
     chooseColor,
-    reset
+    leaveRoom,
+    clearError,
   } = useGameStore()
 
-  const [page, setPage] = useState<'home' | 'game'>('home')
+  const [page, setPage] = useState<Page>('home')
+  const [nameInput, setNameInput] = useState('')
+  const [roomName, setRoomName] = useState('Phòng UNO')
+  const [roomCode, setRoomCode] = useState('')
+  const [rooms, setRooms] = useState<Room[]>([])
+  const [loading, setLoading] = useState(false)
+  const [showCreate, setShowCreate] = useState(false)
+  const [showJoin, setShowJoin] = useState(false)
   const [showColors, setShowColors] = useState(false)
+  const [localError, setLocalError] = useState('')
 
-  const you = game.players[0]
+  const currentRoom = room
+  const myPlayer = currentRoom?.players.find(
+    player => player.playerId === playerId
+  )
+  const isHost = currentRoom?.hostPlayerId === playerId
+
+  const you = game.players.find(player => player.isYou)
   const top = game.discard[game.discard.length - 1]
 
   const playableIds = useMemo(
-    () =>
-      new Set(
-        you.cards
-          .filter(card =>
-            isPlayable(card, top, game.currentColor)
-          )
-          .map(card => card.id)
-      ),
-    [you.cards, top, game.currentColor]
+    () => new Set(game.playableCardIds || []),
+    [game.playableCardIds]
   )
 
-  const start = () => {
-    reset()
-    setPage('game')
+  useEffect(() => {
+    if (currentRoom?.status === 'PLAYING') {
+      setPage('game')
+    } else if (currentRoom) {
+      setPage('lobby')
+    }
+  }, [currentRoom?.status, currentRoom?.roomId])
+
+  useEffect(() => {
+    if (page !== 'home') return
+
+    refreshRooms()
+      .then(setRooms)
+      .catch(() => setRooms([]))
+  }, [page, refreshRooms])
+
+  async function loadRooms() {
+    setLoading(true)
+    setLocalError('')
+    try {
+      setRooms(await refreshRooms())
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Không tải được danh sách phòng.')
+    } finally {
+      setLoading(false)
+    }
   }
+
+  async function handleCreate() {
+    if (!nameInput.trim()) {
+      setLocalError('Vui lòng nhập tên người chơi.')
+      return
+    }
+
+    if (!roomName.trim()) {
+      setLocalError('Vui lòng nhập tên phòng.')
+      return
+    }
+
+    setLoading(true)
+    setLocalError('')
+    clearError()
+
+    try {
+      await createRoom(roomName.trim(), nameInput.trim())
+      setShowCreate(false)
+      setPage('lobby')
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Không tạo được phòng.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function handleJoin(code: string) {
+    if (!nameInput.trim()) {
+      setLocalError('Vui lòng nhập tên người chơi.')
+      return
+    }
+
+    if (!code.trim()) {
+      setLocalError('Vui lòng nhập mã phòng.')
+      return
+    }
+
+    setLoading(true)
+    setLocalError('')
+    clearError()
+
+    try {
+      await joinRoom(code, nameInput.trim())
+      setShowJoin(false)
+      setPage('lobby')
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Không tham gia được phòng.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function handleQuickJoin() {
+    if (!nameInput.trim()) {
+      setLocalError('Vui lòng nhập tên người chơi trước.')
+      return
+    }
+
+    setLoading(true)
+    setLocalError('')
+    clearError()
+
+    try {
+      await quickJoin(nameInput.trim())
+      setPage('lobby')
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Không tìm được phòng.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  function handleLeave() {
+    leaveRoom()
+    setPage('home')
+    setShowColors(false)
+    loadRooms()
+  }
+
+  function copyRoomCode() {
+    if (currentRoom?.roomCode) {
+      navigator.clipboard?.writeText(currentRoom.roomCode)
+    }
+  }
+
+  const roomPlayers: Player[] = (currentRoom?.players || [])
+    .filter(player => player.active !== false)
+    .map(player => ({
+      id: player.playerId,
+      name: player.username,
+      avatar: '🎮',
+      cards: Array.from(
+        { length: game.players.find(p => p.id === player.playerId)?.cards.length ?? 7 },
+        (_, index) => ({
+          id: `room-${player.playerId}-${index}`,
+          color: 'wild' as const,
+          value: 'wild' as const,
+        })
+      ),
+      isYou: player.playerId === playerId,
+      ready: player.ready,
+      connected: player.connected,
+      active: player.active,
+    }))
+
+  const gamePlayers = game.players.length ? game.players : roomPlayers
+  const opponents = gamePlayers.filter(player => !player.isYou)
+  const currentTurnId = game.currentPlayerId
 
   if (page === 'home') {
     return (
       <main className="home-screen">
         <nav className="top-nav">
           <div className="brand-mark">C</div>
-          <span className="brand">
-            CARD<span>ARENA</span>
-          </span>
-          <span className="nav-pill">MULTIPLAYER UNO</span>
+          <span className="brand">CARD<span>ARENA</span></span>
+          <span className="nav-pill">UNO MULTIPLAYER</span>
 
           <div className="nav-right">
             <span className="online-dot" />
-            SERVER MOCK ONLINE
+            ONLINE CARD BATTLE
           </div>
         </nav>
 
@@ -77,7 +236,7 @@ export default function App() {
           <div className="hero-copy">
             <div className="eyebrow">
               <span />
-              THE ULTIMATE CARD BATTLE
+              THE ULTIMATE UNO ARENA
             </div>
 
             <h1>
@@ -89,27 +248,110 @@ export default function App() {
             </h1>
 
             <p>
-              Thách đấu bạn bè. Chiến thuật từng lượt.
-              Trở thành người đầu tiên hết bài.
+              Thách đấu bạn bè, tạo phòng riêng hoặc tham gia
+              những trận UNO trực tuyến. Ai hết bài trước sẽ chiến thắng!
             </p>
 
-            <button className="primary-btn" onClick={start}>
-              VÀO BÀN ĐẤU <span>→</span>
-            </button>
+            <div className="lobby-name">
+              <label>TÊN NGƯỜI CHƠI</label>
+              <input
+                value={nameInput}
+                onChange={event => setNameInput(event.target.value)}
+                placeholder="Nhập tên của bạn..."
+                maxLength={20}
+              />
+            </div>
+
+            <div className="home-actions">
+              <button
+                className="primary-btn"
+                onClick={() => {
+                  setShowCreate(true)
+                  setLocalError('')
+                }}
+              >
+                <Plus size={18} /> TẠO PHÒNG
+              </button>
+
+              <button
+                className="secondary-btn"
+                onClick={handleQuickJoin}
+                disabled={loading}
+              >
+                <Zap size={17} /> THAM GIA NGAY
+              </button>
+            </div>
+
+            <div className="home-actions">
+              <button
+                className="secondary-btn"
+                onClick={() => {
+                  setShowJoin(true)
+                  setLocalError('')
+                }}
+              >
+                <Search size={17} /> NHẬP MÃ PHÒNG
+              </button>
+
+              <button
+                className="secondary-btn"
+                onClick={loadRooms}
+                disabled={loading}
+              >
+                <RefreshCw size={16} /> TÌM PHÒNG
+              </button>
+            </div>
+
+            {(localError || error) && (
+              <p className="error-message">{localError || error}</p>
+            )}
+
+            {showCreate && (
+              <div className="lobby-panel">
+                <h3>TẠO PHÒNG UNO</h3>
+                <label>TÊN PHÒNG</label>
+                <input
+                  value={roomName}
+                  onChange={event => setRoomName(event.target.value)}
+                  maxLength={30}
+                  placeholder="Tên phòng..."
+                />
+                <div className="panel-actions">
+                  <button className="secondary-btn" onClick={() => setShowCreate(false)}>
+                    HỦY
+                  </button>
+                  <button className="primary-btn" onClick={handleCreate} disabled={loading}>
+                    {loading ? 'ĐANG TẠO...' : 'TẠO PHÒNG'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {showJoin && (
+              <div className="lobby-panel">
+                <h3>THAM GIA PHÒNG</h3>
+                <label>MÃ PHÒNG</label>
+                <input
+                  value={roomCode}
+                  onChange={event => setRoomCode(event.target.value.toUpperCase())}
+                  maxLength={6}
+                  placeholder="VD: A1B2C3"
+                />
+                <div className="panel-actions">
+                  <button className="secondary-btn" onClick={() => setShowJoin(false)}>
+                    HỦY
+                  </button>
+                  <button className="primary-btn" onClick={() => handleJoin(roomCode)} disabled={loading}>
+                    {loading ? 'ĐANG VÀO...' : 'THAM GIA'}
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="hero-stats">
-              <div>
-                <b>04</b>
-                <small>PLAYERS</small>
-              </div>
-              <div>
-                <b>108</b>
-                <small>UNO CARDS</small>
-              </div>
-              <div>
-                <b>∞</b>
-                <small>FUN</small>
-              </div>
+              <div><b>02–04</b><small>PLAYERS</small></div>
+              <div><b>UNO</b><small>CLASSIC GAME</small></div>
+              <div><b>LIVE</b><small>ONLINE MATCH</small></div>
             </div>
           </div>
 
@@ -124,131 +366,277 @@ export default function App() {
           </div>
         </section>
 
+        <section className="room-browser">
+          <div className="room-browser-heading">
+            <div>
+              <span className="section-kicker">PUBLIC MATCHES</span>
+              <h2>PHÒNG ĐANG CHỜ</h2>
+            </div>
+            <button className="secondary-btn" onClick={loadRooms} disabled={loading}>
+              <RefreshCw size={15} /> LÀM MỚI
+            </button>
+          </div>
+
+          {rooms.length === 0 ? (
+            <p className="empty-rooms">
+              {loading ? 'Đang tải danh sách phòng...' : 'Chưa có phòng nào đang chờ. Hãy tạo phòng mới!'}
+            </p>
+          ) : (
+            <div className="room-list">
+              {rooms.map(item => (
+                <div className="room-item" key={item.roomId}>
+                  <div>
+                    <strong>{item.roomName}</strong>
+                    <span>Mã: {item.roomCode}</span>
+                  </div>
+                  <span className="room-count">
+                    <Users size={14} /> {item.playerCount}/{item.maxPlayers}
+                  </span>
+                  <button
+                    className="primary-btn"
+                    onClick={() => handleJoin(item.roomCode)}
+                    disabled={loading || item.playerCount >= item.maxPlayers}
+                  >
+                    VÀO PHÒNG
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
         <footer className="home-footer">
           <span>© 2026 CARD ARENA</span>
-          <span>BUILT FOR THE NEXT MOVE</span>
-          <span>DEMO MODE · NO BACKEND REQUIRED</span>
+          <span>UNO CLASSIC MULTIPLAYER</span>
+          <span>PLAY FAIR · PLAY TO WIN</span>
         </footer>
       </main>
     )
   }
 
+  if (page === 'lobby' && currentRoom) {
+    return (
+      <main className="game-screen">
+        <header className="game-header">
+          <button className="icon-btn" onClick={handleLeave} title="Rời phòng">
+            <ArrowLeft size={18} />
+          </button>
+          <div className="brand-mark small">C</div>
+          <div className="brand">CARD<span>ARENA</span></div>
+          <div className="room-chip">
+            ROOM <b>{currentRoom.roomCode}</b>
+            <button onClick={copyRoomCode} title="Sao chép mã phòng">
+              <Copy size={13} />
+            </button>
+          </div>
+          <div className="header-spacer" />
+          <div className="live-status">
+            {connected ? <Wifi size={15} /> : <WifiOff size={15} />}
+            {connected ? 'CONNECTED' : 'CONNECTING'}
+          </div>
+        </header>
+
+        <section className="waiting-room">
+          <div className="waiting-heading">
+            <span className="section-kicker">UNO CLASSIC · PRIVATE MATCH</span>
+            <h1>PHÒNG CHỜ</h1>
+            <p>Chờ bạn bè tham gia. Khi mọi người sẵn sàng, chủ phòng có thể bắt đầu!</p>
+          </div>
+
+          <div className="room-code-box">
+            <span>MÃ PHÒNG CỦA BẠN</span>
+            <strong>{currentRoom.roomCode}</strong>
+            <button className="secondary-btn" onClick={copyRoomCode}>
+              <Copy size={15} /> SAO CHÉP
+            </button>
+          </div>
+
+          <div className="waiting-panel">
+            <div className="waiting-panel-heading">
+              <h2><Users size={19} /> NGƯỜI CHƠI</h2>
+              <span>{currentRoom.playerCount}/{currentRoom.maxPlayers}</span>
+            </div>
+
+            <div className="waiting-players">
+              {currentRoom.players.map(player => (
+                <div className="waiting-player" key={player.playerId}>
+                  <div className="avatar">🎮</div>
+                  <div className="waiting-player-info">
+                    <strong>
+                      {player.username}
+                      {player.playerId === currentRoom.hostPlayerId && ' 👑'}
+                      {player.playerId === playerId && ' (Bạn)'}
+                    </strong>
+                    <span>
+                      {player.connected ? 'Đang kết nối' : 'Mất kết nối'}
+                    </span>
+                  </div>
+                  <span className={`ready-state ${player.ready ? 'is-ready' : ''}`}>
+                    {player.ready ? <><Check size={14} /> SẴN SÀNG</> : 'CHƯA SẴN SÀNG'}
+                  </span>
+                </div>
+              ))}
+
+              {Array.from(
+                { length: Math.max(0, currentRoom.maxPlayers - currentRoom.players.length) },
+                (_, index) => (
+                  <div className="waiting-player empty-player" key={`empty-${index}`}>
+                    <div className="avatar">?</div>
+                    <div className="waiting-player-info">
+                      <strong>Đang chờ người chơi...</strong>
+                      <span>Chỗ trống</span>
+                    </div>
+                  </div>
+                )
+              )}
+            </div>
+
+            <div className="waiting-actions">
+              <button
+                className="secondary-btn"
+                onClick={() => setReady(!myPlayer?.ready)}
+                disabled={!connected}
+              >
+                {myPlayer?.ready ? 'HỦY SẴN SÀNG' : 'TÔI ĐÃ SẴN SÀNG'}
+              </button>
+
+              {isHost && (
+                <button
+                  className="primary-btn"
+                  onClick={startGame}
+                  disabled={
+                    !connected ||
+                    currentRoom.players.length < currentRoom.minPlayers ||
+                    !currentRoom.players.every(player => player.ready && player.active && player.connected)
+                  }
+                >
+                  BẮT ĐẦU TRẬN ĐẤU
+                </button>
+              )}
+            </div>
+
+            {!isHost && (
+              <p className="waiting-hint">Chủ phòng sẽ bắt đầu trận đấu khi mọi người đã sẵn sàng.</p>
+            )}
+          </div>
+
+          {(error || localError) && (
+            <p className="error-message">{error || localError}</p>
+          )}
+        </section>
+
+        <footer className="game-footer">
+          <span>♠ CARD ARENA · UNO CLASSIC</span>
+          <span>WAITING FOR PLAYERS</span>
+          <button onClick={handleLeave}><LogOut size={13} /> RỜI PHÒNG</button>
+        </footer>
+      </main>
+    )
+  }
+
+  if (!currentRoom) {
+    return (
+      <main className="game-screen">
+        <div className="waiting-heading">
+          <h1>Không tìm thấy phòng</h1>
+          <button className="primary-btn" onClick={handleLeave}>VỀ SẢNH</button>
+        </div>
+      </main>
+    )
+  }
+
+  const otherPlayers = opponents.slice(0, 3)
+  const myTurn = game.currentPlayerId === playerId
+  const canPlay = myTurn && !game.finished
+
   return (
     <main className="game-screen">
       <header className="game-header">
-        <button
-          className="icon-btn"
-          onClick={() => setPage('home')}
-        >
+        <button className="icon-btn" onClick={handleLeave}>
           <ArrowLeft size={18} />
         </button>
-
         <div className="brand-mark small">C</div>
-
-        <div className="brand">
-          CARD<span>ARENA</span>
-        </div>
-
+        <div className="brand">CARD<span>ARENA</span></div>
         <div className="room-chip">
-          ROOM <b>{game.roomCode}</b>
-          <button
-            onClick={() =>
-              navigator.clipboard?.writeText(game.roomCode)
-            }
-            title="Copy room code"
-          >
-            <Copy size={13} />
-          </button>
+          ROOM <b>{currentRoom.roomCode}</b>
+          <button onClick={copyRoomCode}><Copy size={13} /></button>
         </div>
-
         <div className="header-spacer" />
-
         <div className="live-status">
-          <Wifi size={15} /> MOCK LIVE
+          {connected ? <Wifi size={15} /> : <WifiOff size={15} />}
+          {connected ? 'LIVE ONLINE' : 'DISCONNECTED'}
         </div>
-
-        <button className="icon-btn">
-          <Volume2 size={18} />
-        </button>
-
-        <button className="icon-btn">
-          <Settings size={18} />
-        </button>
+        <Volume2 size={18} />
       </header>
 
       <section className="table-wrap">
         <div className="table-topline">
-          <span>
-            <Users size={15} /> 4 PLAYERS
-          </span>
-          <span>
-            UNO CLASSIC <i>•</i> PRIVATE ROOM
-          </span>
+          <span><Users size={15} /> {gamePlayers.length} PLAYERS</span>
+          <span>UNO CLASSIC <i>•</i> ONLINE ROOM</span>
         </div>
 
         <div className="table-surface">
-          <div className="opponents opponents-top">
-            <Opponent
-              player={game.players[2]}
-              active={game.currentPlayer === 2}
-            />
-          </div>
+          {otherPlayers[0] && (
+            <div className="opponents opponents-top">
+              <Opponent
+                player={otherPlayers[0]}
+                active={currentTurnId === otherPlayers[0].id}
+              />
+            </div>
+          )}
 
-          <div className="opponents opponents-left">
-            <Opponent
-              player={game.players[1]}
-              active={game.currentPlayer === 1}
-            />
-          </div>
+          {otherPlayers[1] && (
+            <div className="opponents opponents-left">
+              <Opponent
+                player={otherPlayers[1]}
+                active={currentTurnId === otherPlayers[1].id}
+              />
+            </div>
+          )}
 
-          <div className="opponents opponents-right">
-            <Opponent
-              player={game.players[3]}
-              active={game.currentPlayer === 3}
-            />
-          </div>
+          {otherPlayers[2] && (
+            <div className="opponents opponents-right">
+              <Opponent
+                player={otherPlayers[2]}
+                active={currentTurnId === otherPlayers[2].id}
+              />
+            </div>
+          )}
 
           <div className="center-play">
             <div className="pile-block">
               <span className="pile-label">DRAW PILE</span>
-
               <button
                 className="draw-pile"
                 onClick={drawCard}
+                disabled={!canPlay}
               >
                 <UnoCard back />
-                <span className="pile-count">
-                  {game.drawCount}
-                </span>
+                <span className="pile-count">{game.drawCount}</span>
               </button>
             </div>
 
-            <div className="direction-mark">↻</div>
+            <div className="direction-mark">
+              {game.direction === 1 ? '↻' : '↺'}
+            </div>
 
             <div className="pile-block">
               <span className="pile-label">CURRENT CARD</span>
-
               <div className="discard-card">
-                <UnoCard card={top} />
+                {top ? <UnoCard card={top} /> : <UnoCard back />}
               </div>
             </div>
 
             <div className="current-color">
-              <span
-                className={`color-dot ${game.currentColor}`}
-              />
+              <span className={`color-dot ${game.currentColor}`} />
               MÀU HIỆN TẠI:
               <b>{colorNames[game.currentColor]}</b>
             </div>
           </div>
 
           <div className="turn-message">
-            {game.finished ? (
-              <Trophy size={16} />
-            ) : (
-              <span className="pulse-dot" />
-            )}
-            {game.message}
+            {game.finished ? <Trophy size={16} /> : <span className="pulse-dot" />}
+            {game.message || (myTurn ? 'Đến lượt của bạn!' : 'Đang chờ người chơi...')}
           </div>
         </div>
       </section>
@@ -257,37 +645,46 @@ export default function App() {
         <div className="hand-heading">
           <div>
             <span className="section-kicker">YOUR HAND</span>
-            <h2>
-              BÀI CỦA BẠN <small>({you.cards.length})</small>
-            </h2>
+            <h2>BÀI CỦA BẠN <small>({you?.cards.length ?? 0})</small></h2>
           </div>
 
           <div className="hand-actions">
+            {game.canPass && (
+              <button className="secondary-btn" onClick={passTurn}>
+                BỎ LƯỢT
+              </button>
+            )}
             <button
               className="secondary-btn"
               onClick={drawCard}
+              disabled={!canPlay}
             >
-              ＋ RÚT BÀI
+              + RÚT BÀI
             </button>
-
-            <button className="uno-btn" onClick={callUno}>
-              UNO!
+            <button
+              className="uno-btn"
+              onClick={callUno}
+              disabled={!canPlay || pendingUno}
+            >
+              {pendingUno ? 'ĐÃ GỌI UNO' : 'UNO!'}
             </button>
           </div>
         </div>
 
         <div className="hand-cards">
-          {you.cards.map((card, i) => (
+          {(you?.cards || []).map((card, index) => (
             <div
               className="hand-card"
               key={card.id}
-              style={{ '--i': i } as React.CSSProperties}
+              style={{ '--i': index } as React.CSSProperties}
             >
               <UnoCard
                 card={card}
-                playable={playableIds.has(card.id)}
+                playable={canPlay && playableIds.has(card.id)}
                 onClick={() => {
-                  if (card.color === 'wild') {
+                  if (!canPlay || !playableIds.has(card.id)) return
+
+                  if (card.value === 'wild' || card.value === 'wild4') {
                     setShowColors(true)
                   } else {
                     playCard(card.id)
@@ -301,45 +698,40 @@ export default function App() {
         {showColors && (
           <div className="color-picker">
             <span>CHỌN MÀU TIẾP THEO</span>
-
-            {(
-              ['red', 'blue', 'green', 'yellow'] as const
-            ).map(c => (
+            {(['red', 'blue', 'green', 'yellow'] as const).map(color => (
               <button
-                key={c}
-                className={`color-choice ${c}`}
+                key={color}
+                className={`color-choice ${color}`}
                 onClick={() => {
-                  chooseColor(c)
+                  chooseColor(color)
                   setShowColors(false)
-
-                  const wild = you.cards.find(
-                    card => card.color === 'wild'
+                  const selected = (you?.cards || []).find(
+                    card => (card.value === 'wild' || card.value === 'wild4') &&
+                      playableIds.has(card.id)
                   )
-
-                  if (wild) {
-                    playCard(wild.id)
-                  }
+                  if (selected) playCard(selected.id)
                 }}
               >
-                {colorNames[c]}
+                {colorNames[color]}
               </button>
             ))}
           </div>
         )}
       </section>
 
+      {game.finished && (
+        <div className="game-result">
+          <Trophy size={24} />
+          <strong>VÁN ĐẤU KẾT THÚC</strong>
+          <span>{game.winnerId === playerId ? 'Bạn đã chiến thắng!' : 'Trận đấu đã kết thúc.'}</span>
+          <button className="primary-btn" onClick={handleLeave}>VỀ SẢNH</button>
+        </div>
+      )}
+
       <footer className="game-footer">
-        <span>
-          ♠ CARD ARENA <b>·</b> UNO CLASSIC
-        </span>
-
-        <span>
-          DEMO MODE — GAME STATE IS SIMULATED LOCALLY
-        </span>
-
-        <button onClick={start}>
-          <RotateCcw size={13} /> CHƠI LẠI
-        </button>
+        <span>♠ CARD ARENA · UNO CLASSIC</span>
+        <span>{connected ? 'ONLINE MULTIPLAYER' : 'CONNECTION LOST'}</span>
+        <button onClick={handleLeave}><LogOut size={13} /> RỜI PHÒNG</button>
       </footer>
     </main>
   )
