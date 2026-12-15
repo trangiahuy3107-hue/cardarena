@@ -1,4 +1,4 @@
-
+import BackgroundMusic from './components/BackgroundMusic'
 import { useEffect, useMemo, useState } from 'react'
 import type { CSSProperties } from 'react'
 import {
