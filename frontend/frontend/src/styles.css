@@ -441,3 +441,67 @@
     font-size: 32px;
   }
 }
+
+
+/* ================================
+   BACKGROUND MUSIC - CARD ARENA
+================================ */
+
+.music-toggle {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 9999;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+
+  padding: 12px 17px;
+
+  background: linear-gradient(135deg, #1b2940, #111a2b);
+  color: #ffc34e;
+
+  border: 1px solid #ffc34e70;
+  border-radius: 30px;
+
+  font-family: 'DM Sans', sans-serif;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1px;
+
+  box-shadow:
+    0 5px 25px #0008,
+    0 0 18px #ffc34e20;
+
+  transition: all 0.25s ease;
+}
+
+.music-toggle:hover {
+  background: #263750;
+  border-color: #ffc34e;
+  box-shadow:
+    0 5px 25px #0008,
+    0 0 22px #ffc34e45;
+
+  transform: translateY(-3px);
+}
+
+.music-toggle:active {
+  transform: scale(0.96);
+}
+
+.music-toggle svg {
+  color: #ffc34e;
+}
+
+/* Mobile */
+@media (max-width: 700px) {
+  .music-toggle {
+    right: 12px;
+    bottom: 12px;
+    padding: 10px 13px;
+    font-size: 9px;
+  }
+}
