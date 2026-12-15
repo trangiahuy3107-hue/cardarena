@@ -1,4 +1,4 @@
-import BackgroundMusic from './components/BackgroundMusic'
+
 import { useEffect, useMemo, useState } from 'react'
 import type { CSSProperties } from 'react'
 import {
@@ -14,9 +14,9 @@ import {
   RefreshCw,
   LogOut,
   Trophy,
-  Volume2,
 } from 'lucide-react'
 
+import BackgroundMusic from './components/BackgroundMusic'
 import UnoCard from './components/UnoCard'
 import Opponent from './components/Opponent'
 import { useGameStore } from './store/gameStore'
@@ -243,6 +243,8 @@ export default function App() {
   if (page === 'home') {
     return (
       <main className="home-screen">
+        <BackgroundMusic />
+
         <nav className="top-nav">
           <div className="brand-mark">C</div>
           <span className="brand">
@@ -479,6 +481,8 @@ export default function App() {
   if (page === 'lobby' && currentRoom) {
     return (
       <main className="game-screen">
+        <BackgroundMusic />
+
         <header className="game-header">
           <button
             className="icon-btn"
@@ -651,6 +655,8 @@ export default function App() {
   if (!currentRoom) {
     return (
       <main className="game-screen">
+        <BackgroundMusic />
+
         <div className="waiting-heading">
           <h1>Không tìm thấy phòng</h1>
           <button className="primary-btn" onClick={handleLeave}>
@@ -667,6 +673,8 @@ export default function App() {
 
   return (
     <main className="game-screen">
+      <BackgroundMusic />
+
       <header className="game-header">
         <button className="icon-btn" onClick={handleLeave}>
           <ArrowLeft size={18} />
@@ -690,8 +698,6 @@ export default function App() {
           {connected ? <Wifi size={15} /> : <WifiOff size={15} />}
           {connected ? 'LIVE ONLINE' : 'DISCONNECTED'}
         </div>
-
-        <Volume2 size={18} />
       </header>
 
       <section className="table-wrap">
