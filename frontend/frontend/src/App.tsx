@@ -40,6 +40,7 @@ export default function App() {
     connected,
     error,
     pendingUno,
+    turnDeadline,
     createRoom,
     joinRoom,
     quickJoin,
@@ -66,6 +67,16 @@ export default function App() {
   const [showColors, setShowColors] = useState(false)
   const [selectedWildId, setSelectedWildId] = useState<string | null>(null)
   const [localError, setLocalError] = useState('')
+  const [now, setNow] = useState(Date.now())
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => setNow(Date.now()), 250)
+    return () => window.clearInterval(intervalId)
+  }, [])
+
+  const secondsRemaining = turnDeadline === null
+    ? null
+    : Math.max(0, Math.ceil((turnDeadline - now) / 1000))
 
   const currentRoom = room
 
@@ -779,6 +790,11 @@ export default function App() {
               (myTurn
                 ? 'Đến lượt của bạn!'
                 : 'Đang chờ người chơi...')}
+            {!game.finished && secondsRemaining !== null && (
+              <span className={`turn-countdown ${secondsRemaining <= 10 ? 'urgent' : ''}`}>
+                <span aria-hidden="true">⏱</span> {secondsRemaining}s
+              </span>
+            )}
           </div>
         </div>
       </section>
