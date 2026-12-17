@@ -14,15 +14,23 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.springframework.stereotype.Component;
+
+import jakarta.annotation.PreDestroy;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 @Component
 public class GameWebSocketHandler extends TextWebSocketHandler {
@@ -31,6 +39,29 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
     private final ObjectMapper objectMapper;
     private final WebSocketSessionManager sessionManager;
     private final GameService gameService;
+
+    private static final long TURN_TIME_SECONDS = 30;
+
+    private final ScheduledExecutorService timerExecutor =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread thread = new Thread(r, "cardarena-turn-timer");
+                thread.setDaemon(true);
+                return thread;
+            });
+
+    private final Map<String, TimerState> turnTimers =
+            new ConcurrentHashMap<>();
+
+    private static class TimerState {
+        private final String playerId;
+        private final long deadline;
+        private ScheduledFuture<?> future;
+
+        private TimerState(String playerId, long deadline) {
+            this.playerId = playerId;
+            this.deadline = deadline;
+        }
+    }
 
     public GameWebSocketHandler(
             RoomService roomService,
@@ -206,6 +237,7 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         // Kết nối lại giữa ván: gửi ngay trạng thái ván bài hiện tại
         if (gameService.hasGame(room.getRoomCode())) {
             sendMessage(session, buildGameStateMessage(room, playerId));
+            sendTurnTimerToSession(session, room.getRoomCode());
         }
 
         System.out.println(
@@ -449,6 +481,7 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 
             // Mỗi người nhận trạng thái ván riêng (chỉ thấy bài của mình)
             sendGameState(room);
+            startTurnTimer(room.getRoomCode());
 
         } catch (Exception e) {
             sendError(session, e.getMessage());
@@ -558,24 +591,36 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         sendMessage(session, buildGameStateMessage(room, playerId));
     }
 
-    // Sau mỗi thao tác: gửi trạng thái mới, nếu ván kết thúc thì thông báo người thắng
+    // Sau mỗi thao tác: đồng bộ đồng hồ, gửi trạng thái và xử lý kết thúc ván.
     private void afterGameAction(Room room) throws Exception {
-
         String roomCode = room.getRoomCode();
 
-        sendGameState(room);
-
-        if (!gameService.hasGame(roomCode)
-                || !gameService.isFinished(roomCode)) {
+        if (!gameService.hasGame(roomCode)) {
+            stopTurnTimer(roomCode, true);
             return;
         }
 
-        String anyPlayerId = room.getPlayers().get(0).getPlayerId();
-        String winnerId =
-                gameService.getView(roomCode, anyPlayerId).winnerId();
+        syncTurnTimer(roomCode);
+        sendGameState(room);
 
-        String winnerName = room.getPlayers()
-                .stream()
+        if (!gameService.isFinished(roomCode)) {
+            return;
+        }
+
+        stopTurnTimer(roomCode, true);
+
+        String anyPlayerId = room.getPlayers().stream()
+                .filter(Player::isActive)
+                .map(Player::getPlayerId)
+                .findFirst()
+                .orElseGet(() -> room.getPlayers().isEmpty()
+                        ? null : room.getPlayers().get(0).getPlayerId());
+
+        String winnerId = anyPlayerId == null
+                ? null
+                : gameService.getView(roomCode, anyPlayerId).winnerId();
+
+        String winnerName = room.getPlayers().stream()
                 .filter(p -> p.getPlayerId().equals(winnerId))
                 .map(Player::getUsername)
                 .findFirst()
@@ -591,8 +636,162 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         ));
 
         broadcastRoomState(room);
-
         gameService.endGame(roomCode);
+    }
+
+    private synchronized void startTurnTimer(String roomCode) throws Exception {
+        if (!gameService.hasGame(roomCode) || gameService.isFinished(roomCode)) {
+            stopTurnTimer(roomCode, true);
+            return;
+        }
+
+        String playerId = gameService.getCurrentPlayerId(roomCode);
+        if (playerId == null) {
+            stopTurnTimer(roomCode, true);
+            return;
+        }
+
+        TimerState previous = turnTimers.remove(roomCode);
+        if (previous != null && previous.future != null) {
+            previous.future.cancel(false);
+        }
+
+        long deadline = System.currentTimeMillis() + TURN_TIME_SECONDS * 1000;
+        TimerState timer = new TimerState(playerId, deadline);
+        turnTimers.put(roomCode, timer);
+        timer.future = timerExecutor.schedule(
+                () -> handleTurnTimeout(roomCode, timer),
+                TURN_TIME_SECONDS,
+                TimeUnit.SECONDS
+        );
+
+        broadcastTurnTimer(roomCode, playerId, deadline);
+    }
+
+    private synchronized void syncTurnTimer(String roomCode) throws Exception {
+        if (!gameService.hasGame(roomCode) || gameService.isFinished(roomCode)) {
+            stopTurnTimer(roomCode, true);
+            return;
+        }
+
+        String currentPlayerId = gameService.getCurrentPlayerId(roomCode);
+        TimerState timer = turnTimers.get(roomCode);
+        if (timer != null && timer.playerId.equals(currentPlayerId)) {
+            return;
+        }
+
+        startTurnTimer(roomCode);
+    }
+
+    private void broadcastTurnTimer(String roomCode, String playerId, long deadline)
+            throws Exception {
+        Map<String, Object> message = new HashMap<>();
+        message.put("type", "TURN_TIMER");
+        message.put("roomCode", roomCode);
+        message.put("currentPlayerId", playerId);
+        message.put("deadline", deadline);
+        broadcast(roomCode, message);
+    }
+
+    private synchronized void stopTurnTimer(String roomCode, boolean notifyClients)
+            throws Exception {
+        TimerState timer = turnTimers.remove(roomCode);
+        if (timer != null && timer.future != null) {
+            timer.future.cancel(false);
+        }
+
+        if (notifyClients) {
+            Map<String, Object> message = new HashMap<>();
+            message.put("type", "TURN_TIMER");
+            message.put("roomCode", roomCode);
+            message.put("currentPlayerId", null);
+            message.put("deadline", null);
+            broadcast(roomCode, message);
+        }
+    }
+
+    private void sendTurnTimerToSession(WebSocketSession session, String roomCode)
+            throws Exception {
+        TimerState timer = turnTimers.get(roomCode);
+        if (timer == null) {
+            return;
+        }
+
+        Map<String, Object> message = new HashMap<>();
+        message.put("type", "TURN_TIMER");
+        message.put("roomCode", roomCode);
+        message.put("currentPlayerId", timer.playerId);
+        message.put("deadline", timer.deadline);
+        sendMessage(session, message);
+    }
+
+    private synchronized void handleTurnTimeout(String roomCode, TimerState expectedTimer) {
+        try {
+            if (turnTimers.get(roomCode) != expectedTimer) {
+                return;
+            }
+
+            if (!gameService.hasGame(roomCode) || gameService.isFinished(roomCode)) {
+                stopTurnTimer(roomCode, true);
+                return;
+            }
+
+            String currentPlayerId = gameService.getCurrentPlayerId(roomCode);
+            if (currentPlayerId == null || !currentPlayerId.equals(expectedTimer.playerId)) {
+                syncTurnTimer(roomCode);
+                return;
+            }
+
+            Room room = roomService.findRoomByCode(roomCode);
+            if (room == null) {
+                stopTurnTimer(roomCode, false);
+                return;
+            }
+
+            turnTimers.remove(roomCode);
+            if (expectedTimer.future != null) {
+                expectedTimer.future.cancel(false);
+            }
+
+            Player timedOutPlayer = room.getPlayers().stream()
+                    .filter(p -> p.getPlayerId().equals(currentPlayerId))
+                    .findFirst()
+                    .orElse(null);
+            String username = timedOutPlayer == null ? "Người chơi" : timedOutPlayer.getUsername();
+
+            roomService.leaveRoom(room.getRoomId(), currentPlayerId);
+            gameService.removePlayer(roomCode, currentPlayerId);
+
+            Map<String, Object> timeoutMessage = new HashMap<>();
+            timeoutMessage.put("type", "PLAYER_TIMEOUT");
+            timeoutMessage.put("roomCode", roomCode);
+            timeoutMessage.put("playerId", currentPlayerId);
+            timeoutMessage.put("username", username);
+            timeoutMessage.put("message", username + " đã bị loại vì hết thời gian!");
+            broadcast(roomCode, timeoutMessage);
+
+            Room updatedRoom = roomService.findRoomByCode(roomCode);
+            if (updatedRoom != null) {
+                broadcastRoomState(updatedRoom);
+                afterGameAction(updatedRoom);
+            }
+
+            System.out.println("Player timeout: " + username + " - Room: " + roomCode);
+        } catch (Exception e) {
+            System.err.println("Lỗi xử lý hết giờ phòng " + roomCode + ": " + e.getMessage());
+            e.printStackTrace();
+        }
+    }
+
+    @PreDestroy
+    public void shutdownTimer() {
+        for (TimerState timer : turnTimers.values()) {
+            if (timer.future != null) {
+                timer.future.cancel(false);
+            }
+        }
+        turnTimers.clear();
+        timerExecutor.shutdownNow();
     }
 
     // Gửi cho từng người chơi đang hoạt động trạng thái ván của riêng họ
