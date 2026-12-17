@@ -50,6 +50,10 @@ public class GameService {
         return games.containsKey(roomKey);
     }
 
+    public String getCurrentPlayerId(String roomKey) {
+        return get(roomKey).getCurrentPlayerId();
+    }
+
     public boolean isFinished(String roomKey) {
         return get(roomKey).isFinished();
     }
