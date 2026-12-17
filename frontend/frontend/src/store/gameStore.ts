@@ -20,6 +20,7 @@ interface GameStore {
   error: string
   pendingUno: boolean
   pendingColor: Exclude<CardColor, 'wild'> | null
+  turnDeadline: number | null
 
   createRoom: (roomName: string, username: string) => Promise<void>
   joinRoom: (roomCode: string, username: string) => Promise<void>
@@ -158,6 +159,24 @@ function handleServerMessage(message: ServerMessage) {
     return
   }
 
+  if (message.type === 'TURN_TIMER') {
+    useGameStore.setState({
+      turnDeadline:
+        typeof message.deadline === 'number' ? message.deadline : null,
+    })
+    return
+  }
+
+  if (message.type === 'PLAYER_TIMEOUT') {
+    useGameStore.setState({
+      game: {
+        ...useGameStore.getState().game,
+        message: message.message || 'Một người chơi đã hết thời gian!',
+      },
+    })
+    return
+  }
+
   if (message.type === 'ROOM_STATE') {
     const currentRoom = useGameStore.getState().room
 
@@ -266,6 +285,7 @@ function handleServerMessage(message: ServerMessage) {
         finished: true,
         message: message.message || 'Ván chơi đã kết thúc!',
       },
+      turnDeadline: null,
     }))
   }
 }
@@ -292,6 +312,7 @@ async function connectToRoom(room: Room, playerId: string) {
     error: '',
     pendingUno: false,
     pendingColor: null,
+    turnDeadline: null,
     game: {
       ...emptyGame,
       roomCode: room.roomCode,
@@ -336,6 +357,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
   error: '',
   pendingUno: false,
   pendingColor: null,
+  turnDeadline: null,
 
   // TẠO PHÒNG
   createRoom: async (roomName, username) => {
@@ -508,6 +530,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
       error: '',
       pendingUno: false,
       pendingColor: null,
+      turnDeadline: null,
     })
   },
 
