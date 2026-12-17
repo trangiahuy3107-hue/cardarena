@@ -169,12 +169,12 @@ function handleServerMessage(message: ServerMessage) {
   }
 
   if (message.type === 'PLAYER_TIMEOUT') {
-    useGameStore.setState({
+    useGameStore.setState(currentState => ({
       game: {
-        ...useGameStore.getState().game,
+        ...currentState.game,
         message: message.message || 'Một người chơi đã hết thời gian!',
       },
-    })
+    }))
     return
   }
 
@@ -210,7 +210,6 @@ function handleServerMessage(message: ServerMessage) {
         message: 'Ván UNO đã bắt đầu!',
       },
       winnerUsername: null,
-      turnDeadline: null,
     })
 
     return
@@ -277,50 +276,38 @@ function handleServerMessage(message: ServerMessage) {
         : player
     )
 
-    useGameStore.setState({
-      game,
-      ...(game.finished ? { turnDeadline: null } : {}),
-    })
+    useGameStore.setState({ game })
 
     return
   }
 
   if (message.type === 'GAME_FINISHED') {
-    const currentState = useGameStore.getState()
-
-    const winnerId =
-      message.winnerId || currentState.game.winnerId || null
-
-    const winnerUsername =
-      message.winnerUsername ||
-      currentState.room?.players.find(
-        player => player.playerId === winnerId
-      )?.username ||
-      currentState.game.players.find(
-        player => player.id === winnerId
-      )?.name ||
-      null
-
-    useGameStore.setState({
+    useGameStore.setState(currentState => ({
       game: {
         ...currentState.game,
         finished: true,
-        winnerId,
-        message: winnerUsername
-          ? `${winnerUsername} đã chiến thắng!`
-          : 'Ván chơi đã kết thúc!',
+        winnerId:
+          message.winnerId ||
+          currentState.game.winnerId ||
+          null,
+        message: message.message || 'Ván chơi đã kết thúc!',
       },
-      winnerUsername,
+
+      winnerUsername:
+        typeof message.winnerUsername === 'string' &&
+        message.winnerUsername.trim()
+          ? message.winnerUsername
+          : currentState.winnerUsername,
+
       turnDeadline: null,
-    })
+    }))
+
+    return
   }
 }
 
 /**
  * Kết nối WebSocket với phòng.
- *
- * Lưu room và playerId trước khi mở kết nối để không bỏ lỡ
- * ROOM_STATE hoặc GAME_STATE mà máy chủ gửi ngay sau khi kết nối.
  */
 async function connectToRoom(room: Room, playerId: string) {
   if (socket) {
@@ -385,7 +372,6 @@ export const useGameStore = create<GameStore>((set, get) => ({
   pendingColor: null,
   turnDeadline: null,
 
-  // TẠO PHÒNG
   createRoom: async (roomName, username) => {
     try {
       set({ error: '' })
@@ -416,7 +402,6 @@ export const useGameStore = create<GameStore>((set, get) => ({
     }
   },
 
-  // THAM GIA PHÒNG BẰNG MÃ
   joinRoom: async (roomCode, username) => {
     try {
       set({ error: '' })
@@ -445,7 +430,6 @@ export const useGameStore = create<GameStore>((set, get) => ({
     }
   },
 
-  // THAM GIA NHANH
   quickJoin: async username => {
     try {
       set({ error: '' })
@@ -475,22 +459,18 @@ export const useGameStore = create<GameStore>((set, get) => ({
     }
   },
 
-  // LẤY DANH SÁCH PHÒNG
   refreshRooms: async () => {
     return roomService.listWaitingRooms()
   },
 
-  // SẴN SÀNG / HỦY SẴN SÀNG
   setReady: ready => {
     socket?.setReady(ready)
   },
 
-  // CHỦ PHÒNG BẮT ĐẦU
   startGame: () => {
     socket?.startGame()
   },
 
-  // ĐÁNH BÀI
   playCard: cardId => {
     const state = get()
 
@@ -510,29 +490,24 @@ export const useGameStore = create<GameStore>((set, get) => ({
     })
   },
 
-  // RÚT BÀI
   drawCard: () => {
     if (!socket) return
     socket.drawCard()
   },
 
-  // BỎ LƯỢT
   passTurn: () => {
     if (!socket) return
     socket.passTurn()
   },
 
-  // GỌI UNO
   callUno: () => {
     set({ pendingUno: true })
   },
 
-  // CHỌN MÀU WILD
   chooseColor: color => {
     set({ pendingColor: color })
   },
 
-  // RỜI PHÒNG
   leaveRoom: () => {
     if (socket) {
       socket.leave()
@@ -553,7 +528,6 @@ export const useGameStore = create<GameStore>((set, get) => ({
     })
   },
 
-  // XÓA LỖI
   clearError: () => {
     set({ error: '' })
   },
