@@ -685,11 +685,13 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 
     private void broadcastTurnTimer(String roomCode, String playerId, long deadline)
             throws Exception {
+        long remainingMs = Math.max(0L, deadline - System.currentTimeMillis());
+
         Map<String, Object> message = new HashMap<>();
         message.put("type", "TURN_TIMER");
         message.put("roomCode", roomCode);
         message.put("currentPlayerId", playerId);
-        message.put("deadline", deadline);
+        message.put("remainingMs", remainingMs);
         broadcast(roomCode, message);
     }
 
@@ -705,7 +707,7 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
             message.put("type", "TURN_TIMER");
             message.put("roomCode", roomCode);
             message.put("currentPlayerId", null);
-            message.put("deadline", null);
+            message.put("remainingMs", null);
             broadcast(roomCode, message);
         }
     }
@@ -717,11 +719,16 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
             return;
         }
 
+        long remainingMs = Math.max(
+                0L,
+                timer.deadline - System.currentTimeMillis()
+        );
+
         Map<String, Object> message = new HashMap<>();
         message.put("type", "TURN_TIMER");
         message.put("roomCode", roomCode);
         message.put("currentPlayerId", timer.playerId);
-        message.put("deadline", timer.deadline);
+        message.put("remainingMs", remainingMs);
         sendMessage(session, message);
     }
 
