@@ -16,6 +16,7 @@ interface GameStore {
   room: Room | null
   playerId: string | null
   username: string
+  winnerUsername: string | null
   connected: boolean
   error: string
   pendingUno: boolean
@@ -134,8 +135,6 @@ function makePlayers(
 }
 
 function handleServerMessage(message: ServerMessage) {
-  const state = useGameStore.getState()
-
   if (message.type === 'ERROR') {
     useGameStore.setState({
       error: message.message || message.error || 'Máy chủ báo lỗi.',
@@ -210,6 +209,8 @@ function handleServerMessage(message: ServerMessage) {
         roomCode: currentRoom?.roomCode || '',
         message: 'Ván UNO đã bắt đầu!',
       },
+      winnerUsername: null,
+      turnDeadline: null,
     })
 
     return
@@ -276,19 +277,42 @@ function handleServerMessage(message: ServerMessage) {
         : player
     )
 
-    useGameStore.setState({ game })
+    useGameStore.setState({
+      game,
+      ...(game.finished ? { turnDeadline: null } : {}),
+    })
+
     return
   }
 
   if (message.type === 'GAME_FINISHED') {
-    useGameStore.setState(currentState => ({
+    const currentState = useGameStore.getState()
+
+    const winnerId =
+      message.winnerId || currentState.game.winnerId || null
+
+    const winnerUsername =
+      message.winnerUsername ||
+      currentState.room?.players.find(
+        player => player.playerId === winnerId
+      )?.username ||
+      currentState.game.players.find(
+        player => player.id === winnerId
+      )?.name ||
+      null
+
+    useGameStore.setState({
       game: {
         ...currentState.game,
         finished: true,
-        message: message.message || 'Ván chơi đã kết thúc!',
+        winnerId,
+        message: winnerUsername
+          ? `${winnerUsername} đã chiến thắng!`
+          : 'Ván chơi đã kết thúc!',
       },
+      winnerUsername,
       turnDeadline: null,
-    }))
+    })
   }
 }
 
@@ -306,7 +330,6 @@ async function connectToRoom(room: Room, playerId: string) {
 
   const newSocket = new GameSocket(handleServerMessage)
 
-  // Cập nhật Zustand trước khi WebSocket nhận dữ liệu.
   useGameStore.setState({
     room,
     playerId,
@@ -315,6 +338,7 @@ async function connectToRoom(room: Room, playerId: string) {
     pendingUno: false,
     pendingColor: null,
     turnDeadline: null,
+    winnerUsername: null,
     game: {
       ...emptyGame,
       roomCode: room.roomCode,
@@ -326,7 +350,6 @@ async function connectToRoom(room: Room, playerId: string) {
   try {
     await newSocket.connect(room.roomCode, playerId)
 
-    // Chỉ cập nhật nếu đây vẫn là socket hiện tại.
     if (socket === newSocket) {
       useGameStore.setState({
         connected: true,
@@ -355,6 +378,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
   room: null,
   playerId: null,
   username: '',
+  winnerUsername: null,
   connected: false,
   error: '',
   pendingUno: false,
@@ -364,9 +388,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
   // TẠO PHÒNG
   createRoom: async (roomName, username) => {
     try {
-      set({
-        error: '',
-      })
+      set({ error: '' })
 
       const room = await roomService.create(roomName, username)
 
@@ -397,9 +419,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
   // THAM GIA PHÒNG BẰNG MÃ
   joinRoom: async (roomCode, username) => {
     try {
-      set({
-        error: '',
-      })
+      set({ error: '' })
 
       const normalizedCode = roomCode.trim().toUpperCase()
 
@@ -504,16 +524,12 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   // GỌI UNO
   callUno: () => {
-    set({
-      pendingUno: true,
-    })
+    set({ pendingUno: true })
   },
 
   // CHỌN MÀU WILD
   chooseColor: color => {
-    set({
-      pendingColor: color,
-    })
+    set({ pendingColor: color })
   },
 
   // RỜI PHÒNG
@@ -528,6 +544,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
       room: null,
       playerId: null,
       username: '',
+      winnerUsername: null,
       connected: false,
       error: '',
       pendingUno: false,
@@ -538,8 +555,6 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   // XÓA LỖI
   clearError: () => {
-    set({
-      error: '',
-    })
+    set({ error: '' })
   },
 }))
