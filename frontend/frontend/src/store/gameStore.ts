@@ -1,4 +1,3 @@
-
 import { create } from 'zustand'
 import type {
   BackendCard,
@@ -34,6 +33,7 @@ interface GameStore {
   passTurn: () => void
   callUno: () => void
   chooseColor: (color: Exclude<CardColor, 'wild'>) => void
+  resetGame: () => void
   leaveRoom: () => void
   clearError: () => void
 }
@@ -200,6 +200,44 @@ function handleServerMessage(message: ServerMessage) {
     return
   }
 
+  // Backend xác nhận đã reset ván chơi.
+  // Giữ nguyên phòng và người chơi, chỉ xóa dữ liệu của ván cũ.
+  if (message.type === 'GAME_RESET') {
+    const currentState = useGameStore.getState()
+    const currentRoom = currentState.room
+
+    if (!currentRoom) return
+
+    const players = (
+      message.players || currentRoom.players.map(player => ({
+        ...player,
+        ready: false,
+      }))
+    ) as RoomPlayer[]
+
+    useGameStore.setState({
+      game: {
+        ...emptyGame,
+        roomCode: currentRoom.roomCode,
+        message: 'Ván cũ đã kết thúc. Hãy sẵn sàng cho ván mới!',
+      },
+
+      room: {
+        ...currentRoom,
+        status: 'WAITING',
+        players,
+      },
+
+      winnerUsername: null,
+      pendingUno: false,
+      pendingColor: null,
+      turnDeadline: null,
+      error: '',
+    })
+
+    return
+  }
+
   if (message.type === 'GAME_STARTED') {
     const currentRoom = useGameStore.getState().room
 
@@ -210,6 +248,9 @@ function handleServerMessage(message: ServerMessage) {
         message: 'Ván UNO đã bắt đầu!',
       },
       winnerUsername: null,
+      pendingUno: false,
+      pendingColor: null,
+      turnDeadline: null,
     })
 
     return
@@ -506,6 +547,33 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   chooseColor: color => {
     set({ pendingColor: color })
+  },
+
+  // Gửi yêu cầu reset lên Backend.
+  // Không tự xóa game ở Frontend trước khi máy chủ xác nhận.
+  resetGame: () => {
+    if (!socket) {
+      set({ error: 'Chưa kết nối máy chủ trò chơi.' })
+      throw new Error('Chưa kết nối máy chủ trò chơi.')
+    }
+
+    if (!get().connected) {
+      set({ error: 'Kết nối máy chủ chưa sẵn sàng.' })
+      throw new Error('Kết nối máy chủ chưa sẵn sàng.')
+    }
+
+    try {
+      socket.resetGame()
+    } catch (error) {
+      set({
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Không gửi được yêu cầu chơi lại.',
+      })
+
+      throw error
+    }
   },
 
   leaveRoom: () => {
