@@ -70,6 +70,9 @@ export default function App() {
   const [localError, setLocalError] = useState('')
   const [now, setNow] = useState(Date.now())
 
+  // Người chơi chỉ về phòng chờ khi bấm nút kết thúc ván.
+  const [showWaitingRoom, setShowWaitingRoom] = useState(false)
+
   useEffect(() => {
     const intervalId = window.setInterval(() => setNow(Date.now()), 250)
     return () => window.clearInterval(intervalId)
@@ -95,14 +98,25 @@ export default function App() {
     [game.playableCardIds]
   )
 
-  // Giữ màn hình chơi khi ván đấu kết thúc để hiển thị người chiến thắng.
+  // Không tự chuyển về phòng chờ khi ván vừa kết thúc.
+  // Giữ màn hình chơi cho tới khi người dùng bấm nút.
   useEffect(() => {
+    if (showWaitingRoom) {
+      setPage('lobby')
+      return
+    }
+
     if (game.finished || currentRoom?.status === 'PLAYING') {
       setPage('game')
     } else if (currentRoom) {
       setPage('lobby')
     }
-  }, [game.finished, currentRoom?.status, currentRoom?.roomId])
+  }, [
+    showWaitingRoom,
+    game.finished,
+    currentRoom?.status,
+    currentRoom?.roomId,
+  ])
 
   useEffect(() => {
     if (page !== 'home') return
@@ -146,6 +160,7 @@ export default function App() {
 
     try {
       await createRoom(roomName.trim(), nameInput.trim())
+      setShowWaitingRoom(false)
       setShowCreate(false)
       setPage('lobby')
     } catch (err) {
@@ -174,6 +189,7 @@ export default function App() {
 
     try {
       await joinRoom(code.trim().toUpperCase(), nameInput.trim())
+      setShowWaitingRoom(false)
       setShowJoin(false)
       setPage('lobby')
     } catch (err) {
@@ -199,6 +215,7 @@ export default function App() {
 
     try {
       await quickJoin(nameInput.trim())
+      setShowWaitingRoom(false)
       setPage('lobby')
     } catch (err) {
       setLocalError(
@@ -213,11 +230,20 @@ export default function App() {
 
   function handleLeave() {
     leaveRoom()
+    setShowWaitingRoom(false)
     setPage('home')
     setShowColors(false)
     setSelectedWildId(null)
     setLocalError('')
     loadRooms()
+  }
+
+  function handleFinishGame() {
+    // Chỉ chuyển giao diện khi người chơi bấm nút.
+    setShowWaitingRoom(true)
+    setShowColors(false)
+    setSelectedWildId(null)
+    setPage('lobby')
   }
 
   function copyRoomCode() {
@@ -532,8 +558,9 @@ export default function App() {
             </span>
             <h1>PHÒNG CHỜ</h1>
             <p>
-              Chờ bạn bè tham gia. Khi mọi người sẵn sàng,
-              chủ phòng có thể bắt đầu!
+              {showWaitingRoom
+                ? 'Ván đấu đã kết thúc. Bạn đang ở lại phòng hiện tại.'
+                : 'Chờ bạn bè tham gia. Khi mọi người sẵn sàng, chủ phòng có thể bắt đầu!'}
             </p>
           </div>
 
@@ -615,7 +642,7 @@ export default function App() {
               <button
                 className="secondary-btn"
                 onClick={() => setReady(!myPlayer?.ready)}
-                disabled={!connected}
+                disabled={!connected || currentRoom.status === 'FINISHED'}
               >
                 {myPlayer?.ready
                   ? 'HỦY SẴN SÀNG'
@@ -628,6 +655,7 @@ export default function App() {
                   onClick={startGame}
                   disabled={
                     !connected ||
+                    currentRoom.status === 'FINISHED' ||
                     currentRoom.players.length < currentRoom.minPlayers ||
                     !currentRoom.players.every(
                       player =>
@@ -641,6 +669,13 @@ export default function App() {
                 </button>
               )}
             </div>
+
+            {currentRoom.status === 'FINISHED' && (
+              <p className="waiting-hint">
+                Phòng đã kết thúc ván. Cần đặt lại trạng thái phòng trên máy chủ
+                để có thể bắt đầu ván mới.
+              </p>
+            )}
 
             {!isHost && (
               <p className="waiting-hint">
@@ -899,7 +934,7 @@ export default function App() {
         )}
       </section>
 
-      {game.finished && (
+      {game.finished && !showWaitingRoom && (
         <div className="game-result">
           <Trophy size={24} />
 
@@ -911,14 +946,17 @@ export default function App() {
 
           <span>
             {game.winnerId === playerId
-              ? 'Chúc mừng! Bạn đã chiến thắng!'
+              ? 'Chúc mừng bạn đã chiến thắng!'
               : winnerUsername
                 ? `Người chiến thắng là ${winnerUsername}.`
-                : 'Ván đấu đã kết thúc.'}
+                : 'Trận đấu đã kết thúc.'}
           </span>
 
-          <button className="primary-btn" onClick={handleLeave}>
-            VỀ SẢNH
+          <button
+            className="primary-btn"
+            onClick={handleFinishGame}
+          >
+            KẾT THÚC VÁN
           </button>
         </div>
       )}
