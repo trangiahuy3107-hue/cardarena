@@ -41,6 +41,7 @@ export default function App() {
     error,
     pendingUno,
     turnDeadline,
+    winnerUsername,
     createRoom,
     joinRoom,
     quickJoin,
@@ -94,13 +95,14 @@ export default function App() {
     [game.playableCardIds]
   )
 
+  // Giữ màn hình chơi khi ván đấu kết thúc để hiển thị người chiến thắng.
   useEffect(() => {
-    if (currentRoom?.status === 'PLAYING') {
+    if (game.finished || currentRoom?.status === 'PLAYING') {
       setPage('game')
     } else if (currentRoom) {
       setPage('lobby')
     }
-  }, [currentRoom?.status, currentRoom?.roomId])
+  }, [game.finished, currentRoom?.status, currentRoom?.roomId])
 
   useEffect(() => {
     if (page !== 'home') return
@@ -900,12 +902,21 @@ export default function App() {
       {game.finished && (
         <div className="game-result">
           <Trophy size={24} />
-          <strong>VÁN ĐẤU KẾT THÚC</strong>
+
+          <strong>
+            {winnerUsername
+              ? `${winnerUsername} CHIẾN THẮNG!`
+              : 'VÁN ĐẤU KẾT THÚC'}
+          </strong>
+
           <span>
             {game.winnerId === playerId
-              ? 'Bạn đã chiến thắng!'
-              : 'Trận đấu đã kết thúc.'}
+              ? 'Chúc mừng! Bạn đã chiến thắng!'
+              : winnerUsername
+                ? `Người chiến thắng là ${winnerUsername}.`
+                : 'Ván đấu đã kết thúc.'}
           </span>
+
           <button className="primary-btn" onClick={handleLeave}>
             VỀ SẢNH
           </button>
