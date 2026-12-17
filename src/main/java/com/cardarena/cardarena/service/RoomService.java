@@ -16,7 +16,6 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class RoomService {
 
-    // Lưu danh sách phòng trong bộ nhớ
     private final Map<String, Room> rooms = new ConcurrentHashMap<>();
 
     // 1. Tạo phòng mới
@@ -24,7 +23,6 @@ public class RoomService {
             String roomName,
             String hostUsername
     ) {
-
         if (roomName == null || roomName.isBlank()) {
             throw new IllegalArgumentException(
                     "Tên phòng không được để trống!"
@@ -40,7 +38,6 @@ public class RoomService {
         Player host = new Player(hostUsername.trim());
         Room room = new Room(roomName.trim(), host);
 
-        // Đảm bảo mã phòng không bị trùng
         while (findRoomByCode(room.getRoomCode()) != null) {
             room.setRoomCode(
                     UUID.randomUUID()
@@ -51,7 +48,6 @@ public class RoomService {
         }
 
         rooms.put(room.getRoomId(), room);
-
         return room;
     }
 
@@ -62,7 +58,6 @@ public class RoomService {
 
     // 3. Tìm phòng theo ID
     public Room getRoomById(String roomId) {
-
         Room room = rooms.get(roomId);
 
         if (room == null) {
@@ -76,7 +71,6 @@ public class RoomService {
 
     // 4. Tìm phòng theo mã phòng
     public Room findRoomByCode(String roomCode) {
-
         if (roomCode == null) {
             return null;
         }
@@ -93,7 +87,6 @@ public class RoomService {
             String roomCode,
             String username
     ) {
-
         if (username == null || username.isBlank()) {
             throw new IllegalArgumentException(
                     "Tên người chơi không hợp lệ!"
@@ -121,7 +114,6 @@ public class RoomService {
         }
 
         Player player = new Player(username.trim());
-
         room.getPlayers().add(player);
 
         return player;
@@ -132,7 +124,6 @@ public class RoomService {
             String roomId,
             String playerId
     ) {
-
         Room room = getRoomById(roomId);
 
         Player player = room.getPlayers().stream()
@@ -144,23 +135,18 @@ public class RoomService {
                         )
                 );
 
-        // Nếu trận đang diễn ra
         if (room.getStatus() == RoomStatus.PLAYING) {
-
             if (!player.isActive()) {
                 throw new IllegalArgumentException(
                         "Người chơi đã rời trận đấu!"
                 );
             }
 
-            // Đánh dấu người chơi đã rời trận
             player.setActive(false);
             player.setConnected(false);
             player.setReady(false);
 
-            // Nếu Host rời trận, chuyển quyền cho người còn hoạt động
             if (playerId.equals(room.getHostPlayerId())) {
-
                 room.getPlayers().stream()
                         .filter(Player::isActive)
                         .findFirst()
@@ -172,7 +158,6 @@ public class RoomService {
                         );
             }
 
-            // Kiểm tra còn người chơi hoạt động không
             boolean hasActivePlayer = room.getPlayers().stream()
                     .anyMatch(Player::isActive);
 
@@ -183,16 +168,13 @@ public class RoomService {
             return;
         }
 
-        // Nếu phòng đang chờ hoặc đã kết thúc
         room.getPlayers().remove(player);
 
-        // Nếu phòng không còn người chơi thì xóa phòng
         if (room.getPlayers().isEmpty()) {
             rooms.remove(roomId);
             return;
         }
 
-        // Nếu Host rời phòng, chuyển quyền cho người tiếp theo
         if (playerId.equals(room.getHostPlayerId())) {
             room.setHostPlayerId(
                     room.getPlayers().get(0).getPlayerId()
@@ -206,7 +188,6 @@ public class RoomService {
             String playerId,
             boolean ready
     ) {
-
         Room room = getRoomById(roomId);
 
         Player player = room.getPlayers().stream()
@@ -224,19 +205,23 @@ public class RoomService {
             );
         }
 
+        if (!player.isActive()) {
+            throw new IllegalArgumentException(
+                    "Người chơi không còn hoạt động trong phòng!"
+            );
+        }
+
         player.setReady(ready);
     }
 
     // 8. Kiểm tra điều kiện bắt đầu game
     public boolean canStartGame(String roomId) {
-
         Room room = getRoomById(roomId);
 
         return room.canStart()
                 && room.getPlayers().stream()
-                        .allMatch(player ->
-                                player.isReady() && player.isActive()
-                        );
+                        .filter(Player::isActive)
+                        .allMatch(Player::isReady);
     }
 
     // 9. Bắt đầu game
@@ -244,24 +229,20 @@ public class RoomService {
             String roomId,
             String playerId
     ) {
-
         Room room = getRoomById(roomId);
 
-        // Kiểm tra người bắt đầu có phải chủ phòng không
         if (!room.getHostPlayerId().equals(playerId)) {
             throw new IllegalArgumentException(
                     "Chỉ chủ phòng mới được bắt đầu trò chơi!"
             );
         }
 
-        // Kiểm tra trạng thái phòng
         if (room.getStatus() != RoomStatus.WAITING) {
             throw new IllegalArgumentException(
                     "Phòng không ở trạng thái chờ!"
             );
         }
 
-        // Kiểm tra số lượng người và trạng thái sẵn sàng
         if (!canStartGame(roomId)) {
             throw new IllegalArgumentException(
                     "Chưa đủ người chơi hoặc còn người chưa sẵn sàng!"
@@ -271,13 +252,12 @@ public class RoomService {
         room.setStatus(RoomStatus.PLAYING);
     }
 
-    // 10. Cập nhật trạng thái kết nối của người chơi
+    // 10. Cập nhật trạng thái kết nối
     public synchronized void setPlayerConnected(
             String roomId,
             String playerId,
             boolean connected
     ) {
-
         Room room = getRoomById(roomId);
 
         Player player = room.getPlayers().stream()
@@ -290,5 +270,45 @@ public class RoomService {
                 );
 
         player.setConnected(connected);
+    }
+
+    // 11. Đặt lại phòng sau khi ván UNO kết thúc
+    public synchronized Room resetRoom(
+            String roomId,
+            String playerId
+    ) {
+        Room room = getRoomById(roomId);
+
+        if (room.getStatus() != RoomStatus.FINISHED) {
+            throw new IllegalArgumentException(
+                    "Chỉ có thể chơi lại khi ván đấu đã kết thúc!"
+            );
+        }
+
+        Player requester = room.getPlayers().stream()
+                .filter(p -> p.getPlayerId().equals(playerId))
+                .findFirst()
+                .orElseThrow(() ->
+                        new IllegalArgumentException(
+                                "Người chơi không tồn tại trong phòng!"
+                        )
+                );
+
+        if (!requester.isActive()) {
+            throw new IllegalArgumentException(
+                    "Bạn không còn hoạt động trong phòng!"
+            );
+        }
+
+        // Giữ nguyên phòng, mã phòng, chủ phòng và danh sách người chơi.
+        // Khôi phục người chơi để tất cả có thể tham gia ván mới.
+        for (Player player : room.getPlayers()) {
+            player.setActive(true);
+            player.setReady(false);
+        }
+
+        room.setStatus(RoomStatus.WAITING);
+
+        return room;
     }
 }
