@@ -247,6 +247,12 @@ public class GameState {
         return List.copyOf(order);
     }
 
+    public synchronized String getCurrentPlayerId() {
+    if (finished || order.isEmpty()) {
+        return null;
+    }
+    return order.get(current);
+    }
     // ------------------------------------------------------------------ luật nội bộ
 
     private void applyEffect(Card card) {
