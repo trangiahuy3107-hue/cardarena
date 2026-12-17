@@ -449,32 +449,24 @@
 
 .music-toggle {
   position: fixed;
-  right: 24px;
+  left: 24px;
+  right: auto;
   bottom: 24px;
   z-index: 9999;
-
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 9px;
-
   padding: 12px 17px;
-
   background: linear-gradient(135deg, #1b2940, #111a2b);
   color: #ffc34e;
-
   border: 1px solid #ffc34e70;
   border-radius: 30px;
-
   font-family: 'DM Sans', sans-serif;
   font-size: 10px;
   font-weight: 800;
   letter-spacing: 1px;
-
-  box-shadow:
-    0 5px 25px #0008,
-    0 0 18px #ffc34e20;
-
+  box-shadow: 0 5px 25px #0008, 0 0 18px #ffc34e20;
   transition: all 0.25s ease;
 }
 
