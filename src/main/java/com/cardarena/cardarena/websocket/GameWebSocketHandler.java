@@ -91,7 +91,6 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         GameMessage gameMessage;
 
         try {
-            // Bỏ qua các trường lạ (cardId, color, calledUno...) mà GameMessage không có
             gameMessage = objectMapper
                     .readerFor(GameMessage.class)
                     .without(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
@@ -131,6 +130,10 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 
             case "START_GAME":
                 handleStartGame(session);
+                break;
+
+            case "RESET_GAME":
+                handleResetGame(session);
                 break;
 
             case "PLAY_CARD":
@@ -234,7 +237,6 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 
         broadcastRoomState(room);
 
-        // Kết nối lại giữa ván: gửi ngay trạng thái ván bài hiện tại
         if (gameService.hasGame(room.getRoomCode())) {
             sendMessage(session, buildGameStateMessage(room, playerId));
             sendTurnTimerToSession(session, room.getRoomCode());
@@ -372,7 +374,6 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
             broadcastRoomState(updatedRoom);
         }
 
-        // Rời giữa ván: loại người chơi khỏi ván UNO và cập nhật cho những người còn lại
         if (wasPlaying && gameService.hasGame(room.getRoomCode())) {
             gameService.removePlayer(room.getRoomCode(), playerId);
             afterGameAction(room);
@@ -463,7 +464,6 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         try {
             roomService.startGame(room.getRoomId(), playerId);
 
-            // Khởi tạo ván UNO: chia bài cho tất cả người chơi đang hoạt động
             List<String> playerIds = room.getPlayers()
                     .stream()
                     .filter(Player::isActive)
@@ -479,9 +479,76 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 
             broadcastRoomState(room);
 
-            // Mỗi người nhận trạng thái ván riêng (chỉ thấy bài của mình)
             sendGameState(room);
             startTurnTimer(room.getRoomCode());
+
+        } catch (Exception e) {
+            sendError(session, e.getMessage());
+        }
+    }
+
+    // =====================================================
+    // RESET GAME - CHƠI LẠI TRONG CÙNG PHÒNG
+    // =====================================================
+
+    private void handleResetGame(WebSocketSession session)
+            throws Exception {
+
+        String roomCode = getRoomCode(session);
+        String playerId = getPlayerId(session);
+
+        if (roomCode == null || playerId == null) {
+            sendError(session, "Bạn chưa tham gia phòng!");
+            return;
+        }
+
+        Player player = getActiveSessionPlayer(session);
+
+        if (player == null) {
+            sendError(session, "Bạn không còn quyền tham gia phòng!");
+            return;
+        }
+
+        Room room = roomService.findRoomByCode(roomCode);
+
+        if (room == null) {
+            sendError(session, "Không tìm thấy phòng!");
+            return;
+        }
+
+        try {
+            if (room.getStatus() != RoomStatus.FINISHED) {
+                throw new IllegalArgumentException(
+                        "Ván đấu chưa kết thúc!"
+                );
+            }
+
+            // Dừng và hủy đồng hồ lượt cũ.
+            stopTurnTimer(roomCode, true);
+
+            // Xóa dữ liệu ván UNO cũ.
+            gameService.endGame(roomCode);
+
+            // Đưa phòng về trạng thái chờ.
+            Room updatedRoom = roomService.resetRoom(
+                    room.getRoomId(),
+                    playerId
+            );
+
+            // Thông báo reset thành công.
+            broadcast(roomCode, Map.of(
+                    "type", "GAME_RESET",
+                    "roomCode", roomCode,
+                    "message", "Ván đấu đã được đặt lại. Mọi người hãy sẵn sàng!"
+            ));
+
+            // Đồng bộ phòng cho tất cả người chơi.
+            broadcastRoomState(updatedRoom);
+
+            System.out.println(
+                    "Game reset: Room " + roomCode
+                            + " - Requested by " + player.getUsername()
+            );
 
         } catch (Exception e) {
             sendError(session, e.getMessage());
@@ -534,6 +601,7 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
                     if (!raw.hasNonNull("cardId")) {
                         throw new GameRuleException("Thiếu cardId!");
                     }
+
                     gameService.playCard(
                             gameKey,
                             playerId,
@@ -563,6 +631,10 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         afterGameAction(room);
     }
 
+    // =====================================================
+    // GET GAME STATE
+    // =====================================================
+
     private void handleGetGameState(WebSocketSession session)
             throws Exception {
 
@@ -591,8 +663,12 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         sendMessage(session, buildGameStateMessage(room, playerId));
     }
 
-    // Sau mỗi thao tác: đồng bộ đồng hồ, gửi trạng thái và xử lý kết thúc ván.
+    // =====================================================
+    // AFTER GAME ACTION
+    // =====================================================
+
     private void afterGameAction(Room room) throws Exception {
+
         String roomCode = room.getRoomCode();
 
         if (!gameService.hasGame(roomCode)) {
@@ -636,29 +712,41 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         ));
 
         broadcastRoomState(room);
+
         gameService.endGame(roomCode);
     }
 
-    private synchronized void startTurnTimer(String roomCode) throws Exception {
+    // =====================================================
+    // TURN TIMER
+    // =====================================================
+
+    private synchronized void startTurnTimer(String roomCode)
+            throws Exception {
+
         if (!gameService.hasGame(roomCode) || gameService.isFinished(roomCode)) {
             stopTurnTimer(roomCode, true);
             return;
         }
 
         String playerId = gameService.getCurrentPlayerId(roomCode);
+
         if (playerId == null) {
             stopTurnTimer(roomCode, true);
             return;
         }
 
         TimerState previous = turnTimers.remove(roomCode);
+
         if (previous != null && previous.future != null) {
             previous.future.cancel(false);
         }
 
-        long deadline = System.currentTimeMillis() + TURN_TIME_SECONDS * 1000;
+        long deadline = System.currentTimeMillis()
+                + TURN_TIME_SECONDS * 1000;
+
         TimerState timer = new TimerState(playerId, deadline);
         turnTimers.put(roomCode, timer);
+
         timer.future = timerExecutor.schedule(
                 () -> handleTurnTimeout(roomCode, timer),
                 TURN_TIME_SECONDS,
@@ -668,7 +756,9 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         broadcastTurnTimer(roomCode, playerId, deadline);
     }
 
-    private synchronized void syncTurnTimer(String roomCode) throws Exception {
+    private synchronized void syncTurnTimer(String roomCode)
+            throws Exception {
+
         if (!gameService.hasGame(roomCode) || gameService.isFinished(roomCode)) {
             stopTurnTimer(roomCode, true);
             return;
@@ -676,6 +766,7 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 
         String currentPlayerId = gameService.getCurrentPlayerId(roomCode);
         TimerState timer = turnTimers.get(roomCode);
+
         if (timer != null && timer.playerId.equals(currentPlayerId)) {
             return;
         }
@@ -683,21 +774,31 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         startTurnTimer(roomCode);
     }
 
-    private void broadcastTurnTimer(String roomCode, String playerId, long deadline)
-            throws Exception {
-        long remainingMs = Math.max(0L, deadline - System.currentTimeMillis());
+    private void broadcastTurnTimer(
+            String roomCode,
+            String playerId,
+            long deadline) throws Exception {
+
+        long remainingMs = Math.max(
+                0L,
+                deadline - System.currentTimeMillis()
+        );
 
         Map<String, Object> message = new HashMap<>();
         message.put("type", "TURN_TIMER");
         message.put("roomCode", roomCode);
         message.put("currentPlayerId", playerId);
         message.put("remainingMs", remainingMs);
+
         broadcast(roomCode, message);
     }
 
-    private synchronized void stopTurnTimer(String roomCode, boolean notifyClients)
-            throws Exception {
+    private synchronized void stopTurnTimer(
+            String roomCode,
+            boolean notifyClients) throws Exception {
+
         TimerState timer = turnTimers.remove(roomCode);
+
         if (timer != null && timer.future != null) {
             timer.future.cancel(false);
         }
@@ -708,13 +809,17 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
             message.put("roomCode", roomCode);
             message.put("currentPlayerId", null);
             message.put("remainingMs", null);
+
             broadcast(roomCode, message);
         }
     }
 
-    private void sendTurnTimerToSession(WebSocketSession session, String roomCode)
-            throws Exception {
+    private void sendTurnTimerToSession(
+            WebSocketSession session,
+            String roomCode) throws Exception {
+
         TimerState timer = turnTimers.get(roomCode);
+
         if (timer == null) {
             return;
         }
@@ -729,10 +834,14 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         message.put("roomCode", roomCode);
         message.put("currentPlayerId", timer.playerId);
         message.put("remainingMs", remainingMs);
+
         sendMessage(session, message);
     }
 
-    private synchronized void handleTurnTimeout(String roomCode, TimerState expectedTimer) {
+    private synchronized void handleTurnTimeout(
+            String roomCode,
+            TimerState expectedTimer) {
+
         try {
             if (turnTimers.get(roomCode) != expectedTimer) {
                 return;
@@ -744,18 +853,22 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
             }
 
             String currentPlayerId = gameService.getCurrentPlayerId(roomCode);
-            if (currentPlayerId == null || !currentPlayerId.equals(expectedTimer.playerId)) {
+
+            if (currentPlayerId == null
+                    || !currentPlayerId.equals(expectedTimer.playerId)) {
                 syncTurnTimer(roomCode);
                 return;
             }
 
             Room room = roomService.findRoomByCode(roomCode);
+
             if (room == null) {
                 stopTurnTimer(roomCode, false);
                 return;
             }
 
             turnTimers.remove(roomCode);
+
             if (expectedTimer.future != null) {
                 expectedTimer.future.cancel(false);
             }
@@ -764,7 +877,10 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
                     .filter(p -> p.getPlayerId().equals(currentPlayerId))
                     .findFirst()
                     .orElse(null);
-            String username = timedOutPlayer == null ? "Người chơi" : timedOutPlayer.getUsername();
+
+            String username = timedOutPlayer == null
+                    ? "Người chơi"
+                    : timedOutPlayer.getUsername();
 
             roomService.leaveRoom(room.getRoomId(), currentPlayerId);
             gameService.removePlayer(roomCode, currentPlayerId);
@@ -774,34 +890,55 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
             timeoutMessage.put("roomCode", roomCode);
             timeoutMessage.put("playerId", currentPlayerId);
             timeoutMessage.put("username", username);
-            timeoutMessage.put("message", username + " đã bị loại vì hết thời gian!");
+            timeoutMessage.put(
+                    "message",
+                    username + " đã bị loại vì hết thời gian!"
+            );
+
             broadcast(roomCode, timeoutMessage);
 
             Room updatedRoom = roomService.findRoomByCode(roomCode);
+
             if (updatedRoom != null) {
                 broadcastRoomState(updatedRoom);
                 afterGameAction(updatedRoom);
             }
 
-            System.out.println("Player timeout: " + username + " - Room: " + roomCode);
+            System.out.println(
+                    "Player timeout: " + username
+                            + " - Room: " + roomCode
+            );
+
         } catch (Exception e) {
-            System.err.println("Lỗi xử lý hết giờ phòng " + roomCode + ": " + e.getMessage());
+            System.err.println(
+                    "Lỗi xử lý hết giờ phòng "
+                            + roomCode + ": " + e.getMessage()
+            );
             e.printStackTrace();
         }
     }
 
+    // =====================================================
+    // SHUTDOWN TIMER
+    // =====================================================
+
     @PreDestroy
     public void shutdownTimer() {
+
         for (TimerState timer : turnTimers.values()) {
             if (timer.future != null) {
                 timer.future.cancel(false);
             }
         }
+
         turnTimers.clear();
         timerExecutor.shutdownNow();
     }
 
-    // Gửi cho từng người chơi đang hoạt động trạng thái ván của riêng họ
+    // =====================================================
+    // SEND GAME STATE
+    // =====================================================
+
     private void sendGameState(Room room) throws Exception {
 
         String roomCode = room.getRoomCode();
@@ -817,13 +954,19 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
             }
 
             WebSocketSession ws =
-                    sessionManager.getPlayerSession(roomCode, p.getPlayerId());
+                    sessionManager.getPlayerSession(
+                            roomCode,
+                            p.getPlayerId()
+                    );
 
             if (ws == null || !ws.isOpen()) {
                 continue;
             }
 
-            sendMessage(ws, buildGameStateMessage(room, p.getPlayerId()));
+            sendMessage(
+                    ws,
+                    buildGameStateMessage(room, p.getPlayerId())
+            );
         }
     }
 
@@ -837,6 +980,10 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
                 "data", gameService.getView(room.getRoomCode(), playerId)
         );
     }
+
+    // =====================================================
+    // PARSE CARD COLOR
+    // =====================================================
 
     private CardColor parseColor(String color) {
 
