@@ -1,4 +1,3 @@
-
 const API_BASE = (
   (import.meta as any).env?.VITE_API_BASE_URL || ''
 ).replace(/\/$/, '')
@@ -90,6 +89,11 @@ export class GameSocket {
 
   getGameState() {
     this.send('GET_GAME_STATE')
+  }
+
+  // Yêu cầu Backend reset ván hiện tại để chơi lại trong cùng phòng.
+  resetGame() {
+    this.send('RESET_GAME')
   }
 
   chat(content: string) {
