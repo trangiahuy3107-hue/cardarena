@@ -162,7 +162,9 @@ function handleServerMessage(message: ServerMessage) {
   if (message.type === 'TURN_TIMER') {
     useGameStore.setState({
       turnDeadline:
-        typeof message.deadline === 'number' ? message.deadline : null,
+        typeof message.remainingMs === 'number'
+          ? Date.now() + message.remainingMs
+          : null,
     })
     return
   }
